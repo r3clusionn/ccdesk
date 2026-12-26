@@ -1,5 +1,5 @@
 project('ccdesk', ['c', 'cpp'],
-  version : '1.0.0',
+  version : '1.0.1',
   default_options : ['cpp_std=c++23', 'c_std=gnu11', 'buildtype=release',
                      'b_ndebug=if-release', 'warning_level=1'])
 
