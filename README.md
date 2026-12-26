@@ -2,6 +2,8 @@
 
 A native desktop app for [Claude Code](https://claude.com/claude-code) on Linux and Windows. It runs the normal `claude` program and shows your chats in one window. Written in C++ with Dear ImGui, no browser inside.
 
+![CCDesk with a chat, a code change and a chart](data/screenshot.png)
+
 This is an unofficial project. It is not made or supported by Anthropic.
 
 ## Features
