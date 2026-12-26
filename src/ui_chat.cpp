@@ -1478,8 +1478,10 @@ static void draw_item(App& app, Session* s, int idx, float w) {
   switch (it.shown()) {
     case ItemKind::User: {
       float maxw = w * 0.78f;
+      int nlines = count_lines(it.text);
       float tw = 0;
       for (auto& l : util::split(it.text, '\n')) tw = std::max(tw, ui::text_w(l.c_str(), F.ui, ts));
+      if (nlines <= 40) tw = std::max(tw, md::fit_width(it.text, it.version, it.cache, maxw - S(36), md::Opts{ts, text, true, true}));  // a list is wider than its plain text
       float bw = std::min(maxw, tw + S(36));
       bw = std::max(bw, S(60));
       float x = w - bw;
@@ -1489,15 +1491,14 @@ static void draw_item(App& app, Session* s, int idx, float w) {
       dl->ChannelsSplit(2);
       dl->ChannelsSetCurrent(1);
       static std::map<std::pair<Session*, int>, bool> expanded;
-      int nlines = count_lines(it.text);
       bool& ex = expanded[{s, idx}];
       if (nlines > 40 && !ex) {
         size_t cut = 0;
         for (int l = 0; l < 30 && cut != std::string::npos; l++) cut = it.text.find('\n', cut + 1);
         static std::map<std::pair<Session*, int>, std::shared_ptr<void>> pcache;
-        md::render(it.text.substr(0, cut) + "\n…", it.version, pcache[{s, idx}], bw - S(36), md::Opts{ts, text, true});
+        md::render(it.text.substr(0, cut) + "\n…", it.version, pcache[{s, idx}], bw - S(36), md::Opts{ts, text, true, true});
       } else {
-        md::render(it.text, it.version, it.cache, bw - S(36), md::Opts{ts, text, true});
+        md::render(it.text, it.version, it.cache, bw - S(36), md::Opts{ts, text, true, true});
       }
       if (nlines > 40) {
         std::string lbl = ex ? std::string(IC_CHEV_DOWN "  Show less") : std::string(IC_CHEV_RIGHT "  Show all ") + std::to_string(nlines) + " lines";

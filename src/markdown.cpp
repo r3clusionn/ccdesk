@@ -344,6 +344,8 @@ struct Cache {
   int gen = -1;
   int look = -1;
   bool pending = false;
+  float fit = -1, fit_max = 0, fit_size = 0;  // fit_width()'s last answer
+  int fit_gen = -1, fit_look = -1;
   std::unordered_map<const void*, Para> paras;
   std::unordered_map<const void*, CodeLay> codes;
   std::unordered_map<const void*, TableLay> tables;
@@ -1180,22 +1182,28 @@ static float draw_svg(const Block& b, ImVec2 o, float width, Ctx& cx) {
   return h;
 }
 
+constexpr float kCellPad = 9, kTableText = 0.93f;
+static std::vector<float> columns(const Block& b, float fs) {  // as wide as their text
+  std::vector<float> w;
+  for (size_t r = 0; r < b.rows.size(); r++)
+    for (size_t c = 0; c < b.rows[r].size(); c++) {
+      if (c >= w.size()) w.push_back(S(30));
+      Para p;
+      layout_inlines(b.rows[r][c], 1e9f, fs, text, (int)r < b.head_rows ? F.semi : F.ui, F.semi, p);
+      w[c] = std::max(w[c], std::ceil(p.max_w + S(kCellPad) * 2) + 1);  // the extra pixel: rounding must not break a word
+    }
+  return w;
+}
+
 static float draw_table(const Block& b, ImVec2 o, float width, Ctx& cx) {
   auto& tl = cx.c->tables[&b];
   size_t ncol = 0;
   for (auto& r : b.rows) ncol = std::max(ncol, r.size());
   if (ncol == 0) return 0;
-  float pad = S(9);
-  float fs = cx.size * 0.93f;
+  float pad = S(kCellPad);
+  float fs = cx.size * kTableText;
   if (tl.col_w.empty()) {
-    std::vector<float> natural(ncol, S(30));
-    for (size_t r = 0; r < b.rows.size(); r++)
-      for (size_t c = 0; c < b.rows[r].size(); c++) {
-        Para p;
-        bool head = (int)r < b.head_rows;
-        layout_inlines(b.rows[r][c], 1e9f, fs, text, head ? F.semi : F.ui, F.semi, p);
-        natural[c] = std::max(natural[c], std::ceil(p.max_w + pad * 2) + 1);  // rounding must not break a word
-      }
+    std::vector<float> natural = columns(b, fs);
     float total = 0;
     for (float v : natural) total += v;
     tl.col_w = natural;
@@ -1258,6 +1266,36 @@ static float draw_table(const Block& b, ImVec2 o, float width, Ctx& cx) {
   return h;
 }
 
+constexpr float kListIndent = 1.55f;  // of the text size
+constexpr float kQuotePad = 16;
+static std::pair<ImFont*, float> head_font(int level, float size) {
+  static const float mul[] = {1.0f, 1.55f, 1.32f, 1.16f, 1.05f, 1.0f, 1.0f};
+  return {level <= 2 ? F.bold : F.semi, size * mul[std::clamp(level, 1, 6)]};
+}
+
+// The widest line of these blocks. Charts and pictures don't count: they take the room they get.
+static float widest(const std::vector<Block>& kids, float width, float size) {
+  float w = 0;
+  for (auto& b : kids) {
+    float in = b.k == BK::List ? size * kListIndent : b.k == BK::Quote ? S(kQuotePad) : 0;
+    if (b.k == BK::Para || b.k == BK::Head) {
+      auto [f, fs] = b.k == BK::Head ? head_font(b.level, size) : std::pair(F.ui, size);
+      Para p;
+      layout_inlines(b.in, width, fs, text, f, b.k == BK::Head ? F.bold : F.semi, p);
+      w = std::max(w, p.max_w);
+    } else if (b.k == BK::Code || b.k == BK::Html) {
+      size_t n = 0;
+      for (auto& l : util::split(b.code, '\n')) n = std::max(n, l.size());
+      w = std::max(w, std::max(size * 13, S(26) + (float)std::min<size_t>(n, 500) * text_w(F.mono, size * 0.86f, "M")));  // its head has a name and "Copy"
+    } else if (b.k == BK::Table) {
+      float t = 0;
+      for (float v : columns(b, size * kTableText)) t += v;
+      w = std::max(w, t);
+    } else if (!b.kids.empty()) w = std::max(w, in + widest(b.kids, width - in, size));
+  }
+  return w;
+}
+
 static float draw_blocks(const std::vector<Block>& kids, ImVec2 o, float width, Ctx& cx, int depth);
 
 static float draw_block(const Block& b, ImVec2 o, float width, Ctx& cx, int depth) {
@@ -1269,9 +1307,7 @@ static float draw_block(const Block& b, ImVec2 o, float width, Ctx& cx, int dept
       return p.h;
     }
     case BK::Head: {
-      static const float mul[] = {1.0f, 1.55f, 1.32f, 1.16f, 1.05f, 1.0f, 1.0f};
-      float hs = sz * mul[std::clamp(b.level, 1, 6)];
-      ImFont* f = b.level <= 2 ? F.bold : F.semi;
+      auto [f, hs] = head_font(b.level, sz);
       float top = (cx.compact ? 0.2f : 0.45f) * sz;
       Para& p = para_for(&b, b.in, width, hs, text, f, F.bold, cx);
       draw_para(p, ImVec2(o.x, o.y + top), cx);
@@ -1307,7 +1343,7 @@ static float draw_block(const Block& b, ImVec2 o, float width, Ctx& cx, int dept
       return sz * 1.2f;
     }
     case BK::Quote: {
-      float pad = S(16);
+      float pad = S(kQuotePad);
       Ctx q = cx;
       q.col = dim;
       float h = draw_blocks(b.kids, ImVec2(o.x + pad, o.y), width - pad, q, depth + 1);
@@ -1315,7 +1351,7 @@ static float draw_block(const Block& b, ImVec2 o, float width, Ctx& cx, int dept
       return h;
     }
     case BK::List: {
-      float indent = sz * 1.55f;
+      float indent = sz * kListIndent;
       float y = o.y;
       unsigned n = b.start;
       for (size_t i = 0; i < b.kids.size(); i++) {
@@ -1382,7 +1418,7 @@ static float draw_blocks(const std::vector<Block>& kids, ImVec2 o, float width, 
   return y - o.y;
 }
 
-float render(const std::string& src, int version, std::shared_ptr<void>& cache, float width, const Opts& o) {
+static Cache* parse(const std::string& src, int version, std::shared_ptr<void>& cache, bool breaks) {
   if (!cache) cache = std::make_shared<Cache>();
   Cache* c = (Cache*)cache.get();
   if (c->version != version || c->src.size() != src.size()) {
@@ -1402,7 +1438,7 @@ float render(const std::string& src, int version, std::shared_ptr<void>& cache, 
     p.stack.push_back(&p.root);
     MD_PARSER parser{};
     parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS | MD_FLAG_PERMISSIVEAUTOLINKS |
-                   MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTMLBLOCKS | MD_FLAG_NOHTMLSPANS;
+                   MD_FLAG_LATEXMATHSPANS | MD_FLAG_NOHTMLBLOCKS | MD_FLAG_NOHTMLSPANS | (breaks ? MD_FLAG_HARD_SOFT_BREAKS : 0);
     parser.enter_block = enter_block;
     parser.leave_block = leave_block;
     parser.enter_span = enter_span;
@@ -1411,9 +1447,23 @@ float render(const std::string& src, int version, std::shared_ptr<void>& cache, 
     std::string pre = preprocess(src);
     md_parse(pre.data(), (MD_SIZE)pre.size(), &parser, &p);
     c->root = std::move(p.root);
-    c->width = width;
-    c->gen = g_gen;
+    c->width = c->fit = -1;
   }
+  return c;
+}
+
+float fit_width(const std::string& src, int version, std::shared_ptr<void>& cache, float max, const Opts& o) {
+  Cache* c = parse(src, version, cache, o.breaks);
+  float size = o.size > 0 ? o.size : text_size();
+  if (c->fit < 0 || c->fit_max != max || c->fit_size != size || c->fit_gen != g_gen || c->fit_look != scheme_gen) {
+    c->fit_max = max, c->fit_size = size, c->fit_gen = g_gen, c->fit_look = scheme_gen;
+    c->fit = std::min(max, std::ceil(widest(c->root.kids, max, size)) + 1);
+  }
+  return c->fit;
+}
+
+float render(const std::string& src, int version, std::shared_ptr<void>& cache, float width, const Opts& o) {
+  Cache* c = parse(src, version, cache, o.breaks);
   if (std::fabs(c->width - width) > 0.5f || (c->pending && c->gen != g_gen) || c->look != scheme_gen) {
     c->look = scheme_gen;
     c->paras.clear();

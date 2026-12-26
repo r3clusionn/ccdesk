@@ -11,7 +11,7 @@ struct Opts {
   float size = 0;  // body text px (0 = theme default)
   ImU32 color = 0;  // body text color (0 = theme text)
   bool compact = false;  // tighter spacing (tool output, side panels)
-  bool selectable = false;
+  bool breaks = false;  // a new line stays a new line (what you typed)
 };
 
 struct Hooks {
@@ -23,6 +23,8 @@ struct Hooks {
 extern Hooks hooks;
 
 float render(const std::string& text, int version, std::shared_ptr<void>& cache, float width, const Opts& o = {});
+// The width its text needs to break no line that fits into `max` (for a bubble around it).
+float fit_width(const std::string& text, int version, std::shared_ptr<void>& cache, float max, const Opts& o = {});
 
 void code_block(const std::string& code, const std::string& lang, float width, std::shared_ptr<void>& cache,
                 int version, float max_height = 0);
