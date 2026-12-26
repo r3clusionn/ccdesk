@@ -414,4 +414,4 @@ std::unique_ptr<plat::Mic> plat::Mic::open(const std::string& want, int rate, st
   return m;
 }
 
-#include "plat_common.inc"
+#include "plat_common.h"

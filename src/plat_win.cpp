@@ -717,4 +717,4 @@ void plat::init() {
     SetEnvironmentVariableW(L"CLAUDE_CODE_GIT_BASH_PATH", wide(util::replace_all(git_sh(), "/", "\\")).c_str());
 }
 
-#include "plat_common.inc"
+#include "plat_common.h"
