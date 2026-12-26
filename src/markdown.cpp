@@ -470,7 +470,7 @@ static void layout_inlines(const std::vector<Inl>& in, float width, float size, 
     ImFont* font = (i.st & ST_CODE) ? F.mono : (i.st & ST_BOLD) ? boldf : base;
     float fs = (i.st & ST_CODE) ? size * 0.88f : size;
     ImU32 c = col;
-    if (i.link >= 0) c = link;
+    if (i.link >= 0) c = theme::link;
     else if (i.st & ST_CODE) c = code_text;
     else if (i.st & ST_ITAL) c = is_light ? mix(col, accent, 0.12f) : mix(col, mix(accent, IM_COL32_WHITE, 0.8f), 0.25f);
     float asc = baked_ascent(font, fs), desc = baked_descent(font, fs);

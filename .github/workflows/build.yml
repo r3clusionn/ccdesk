@@ -52,7 +52,7 @@ jobs:
         with: { name: windows }
       - shell: bash
         run: |
-          unzip ccdesk-windows-x64.zip
+          "$SYSTEMROOT/System32/tar.exe" -xf ccdesk-windows-x64.zip
           v=$(./ccdesk.exe --version) && echo "$v" && [ -n "$v" ]
 
   release:
