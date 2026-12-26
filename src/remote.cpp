@@ -27,7 +27,10 @@
 
 using namespace theme;
 using net::Bytes;
-void wake_ui();
+void wake_ui();  // main.cpp: these four say how soon it has to be drawn
+void wake_output();
+void wake_moves();
+void wake_picture();
 extern GLFWwindow* g_window;
 namespace fs = std::filesystem;
 
@@ -85,6 +88,12 @@ uint64_t hash64(const void* data, size_t n) {
   return h;
 }
 
+bool only_moves(const Bytes& m) {  // an M_INPUT without a key or a click
+  for (size_t i = 1; i < m.size(); i += 9)  // both are 9 bytes long
+    if (m[i] != ImGuiInputEventType_MousePos && m[i] != ImGuiInputEventType_MouseWheel) return false;
+  return true;
+}
+
 struct Link {
   std::unique_ptr<net::Channel> ch;
   std::deque<Bytes> in, out;  // [type][payload]
@@ -92,6 +101,7 @@ struct Link {
   std::condition_variable cv;
   std::atomic<bool> dead{false};
   std::atomic<float> lat{0};
+  std::atomic<bool> held{false};  // a picture waits for the other side's answer
   std::thread rd, wr;
 
   explicit Link(std::unique_ptr<net::Channel> c) : ch(std::move(c)) {
@@ -119,6 +129,10 @@ struct Link {
     if (in.empty()) return false;
     m = std::move(in.front()), in.pop_front();
     return true;
+  }
+  bool waiting() {
+    std::lock_guard lk(mi);
+    return !in.empty();
   }
 
  private:
@@ -213,11 +227,18 @@ struct Link {
         }
         continue;
       }
+      uint8_t type = m[0];
+      bool moves = type == M_INPUT && only_moves(m);
       {
         std::lock_guard lk(mi);
         in.push_back(std::move(m));
       }
-      wake_ui();
+      // An answer to a picture doesn't wake the PC: it drew the next one, got the next answer, and so on, 600 times a second.
+      if (type == M_ACK) {
+        if (held) wake_output();
+      } else if (type == M_FRAME || type == M_TEX || type == M_TEXDEL) wake_picture();
+      else if (moves) wake_moves();
+      else wake_ui();
     }
     ZSTD_freeDCtx(z), ZSTD_freeDCtx(one);
     dead = true;
@@ -497,7 +518,12 @@ void serve_present(ImDrawData* d) {
         if (!fresh) it->second.Add(r);
       }
     }
-  if (!Sv.viewing || Sv.sent - Sv.acked >= 2) return;
+  if (!Sv.viewing) return;
+  Sv.link->held = Sv.sent - Sv.acked >= 2;  // a slow line: the next answer brings this picture
+  if (Sv.link->held) {
+    if (Sv.link->waiting()) wake_output();  // that answer is already here
+    return;
+  }
 
   std::set<uint64_t> used;
   std::vector<uint64_t> hs;

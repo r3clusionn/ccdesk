@@ -19,9 +19,14 @@ GLFWwindow* g_window = nullptr;
 
 void vt_shutdown();
 void drafts_install_crash_handler();
-static std::atomic<bool> g_woken{false}, g_output{false};
-void wake_ui() { g_woken = true, glfwPostEmptyEvent(); }
-static void wake_output() { g_output = true, glfwPostEmptyEvent(); }  // text from a chat or a command
+// Why the main loop woke up. Only kNow and kPicture are drawn at once.
+enum { kNow = 1, kOutput = 2, kMoves = 4, kPicture = 8 };
+static std::atomic<int> g_why{0};
+static void wake(int why) { g_why |= why, glfwPostEmptyEvent(); }
+void wake_ui() { wake(kNow); }
+void wake_output() { wake(kOutput); }    // text from a chat or a command
+void wake_moves() { wake(kMoves); }      // the mouse moves or scrolls on the linked laptop
+void wake_picture() { wake(kPicture); }  // the linked PC sent a picture
 
 static App app;
 
@@ -113,13 +118,21 @@ int main(int argc, char** argv) {
     // ImGui opens popups a frame after the click, so keep drawing for a moment after any input.
     double t = util::now();
     bool quick = remote::animating() || t < busy_until || io.MouseDown[0];
-    double pause = ui::wheel_moving() ? 1.0 / 120 : quick ? 1.0 / 60 : app.animating() ? 1.0 / 20 : 0.5;
+    bool moving = remote::showing_pc() ? !app.toasts.empty() : app.animating();  // the PC's picture covers our spinners
+    double pause = ui::wheel_moving() ? 1.0 / 120 : quick ? 1.0 / 60 : moving ? 1.0 / 20 : 0.5;
     glfwWaitEventsTimeout(pause);
     // Without input, a working chat's spinner and text are drawn 20 times a second at most.
-    auto only_output = [] { return g_output && !g_woken && ImGui::GetCurrentContext()->InputEventsQueue.empty(); };
-    for (double left; pause > 0.04 && only_output() && (left = drawn + 1.0 / 20 - util::now()) > 0.001;) glfwWaitEventsTimeout(left);
-    if (util::now() - t < pause - 0.002 && !only_output()) busy_until = util::now() + 0.3;
-    g_woken = g_output = false, drawn = util::now();
+    int why;
+    for (;;) {
+      why = g_why | (ImGui::GetCurrentContext()->InputEventsQueue.empty() ? 0 : kNow);
+      double every = why & (kNow | kPicture) ? 0 : why & kMoves ? (ui::wheel_moving() ? 1.0 / 120 : 1.0 / 60) : why & kOutput && pause > 0.04 ? 1.0 / 20 : 0;
+      double left = drawn + every - util::now();
+      if (left <= 0.001) break;
+      glfwWaitEventsTimeout(left);
+    }
+    why |= g_why.exchange(0);
+    if (why & (kNow | kMoves) || (!why && util::now() - t < pause - 0.002)) busy_until = util::now() + 0.3;  // !why: a window event
+    drawn = util::now();
     plat::resync_held(g_window);
     app.pump();
     remote::pump();
