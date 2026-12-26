@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  LLVM_MINGW: 20261215
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 meson libfreetype-dev libasound2-dev libgles-dev libegl-dev libx11-dev libxrandr-dev libxcursor-dev libxi-dev
+      - run: |
+          CC=clang-19 CXX=clang++-19 LDFLAGS="-static-libstdc++ -static-libgcc" meson setup build
+          ninja -C build
+          strip build/ccdesk
+          build/ccdesk --version
+          tar -czf ccdesk-linux-x86_64.tar.gz -C build ccdesk
+      - uses: actions/upload-artifact@v7
+        with: { name: linux, path: ccdesk-linux-x86_64.tar.gz }
+
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y meson
+          mkdir ~/llvm-mingw
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/llvm-mingw-$LLVM_MINGW-ucrt-ubuntu-22.04-x86_64.tar.xz | tar -xJ -C ~/llvm-mingw --strip-components=1
+      - run: |
+          TC=~/llvm-mingw win/build.sh
+          ~/llvm-mingw/bin/llvm-strip build-win/ccdesk.exe
+          zip -j ccdesk-windows-x64.zip build-win/ccdesk.exe
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: ccdesk-windows-x64.zip }
+
+  windows-check:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: windows }
+      - shell: bash
+        run: |
+          unzip ccdesk-windows-x64.zip
+          v=$(./ccdesk.exe --version) && echo "$v" && [ -n "$v" ]
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows-check]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" ccdesk-* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

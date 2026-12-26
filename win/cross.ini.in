@@ -1,0 +1,13 @@
+[constants]
+tc = '@TC@'
+[binaries]
+c = tc / 'bin/x86_64-w64-mingw32-clang'
+cpp = tc / 'bin/x86_64-w64-mingw32-clang++'
+ar = tc / 'bin/llvm-ar'
+strip = tc / 'bin/x86_64-w64-mingw32-strip'
+windres = tc / 'bin/x86_64-w64-mingw32-windres'
+[host_machine]
+system = 'windows'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'

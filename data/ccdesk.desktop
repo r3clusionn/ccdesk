@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CCDesk
+Comment=Desktop app for Claude Code
+Exec=ccdesk
+Icon=ccdesk
+Categories=Development;
+StartupWMClass=ccdesk

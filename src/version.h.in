@@ -1,0 +1,2 @@
+#pragma once
+#define CCDESK_VERSION "@VCS_TAG@"
