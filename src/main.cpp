@@ -3,12 +3,14 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <vector>
 
 #include "app.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_internal.h"
 #include "implot.h"
 #include "proc.h"
 #include "settings_ui.h"
@@ -17,7 +19,9 @@ GLFWwindow* g_window = nullptr;
 
 void vt_shutdown();
 void drafts_install_crash_handler();
-void wake_ui() { glfwPostEmptyEvent(); }
+static std::atomic<bool> g_woken{false}, g_output{false};
+void wake_ui() { g_woken = true, glfwPostEmptyEvent(); }
+static void wake_output() { g_output = true, glfwPostEmptyEvent(); }  // text from a chat or a command
 
 static App app;
 
@@ -93,7 +97,7 @@ int main(int argc, char** argv) {
   ImGui_ImplGlfw_InitForOpenGL(g_window, true);
   ImGui_ImplOpenGL3_Init(GLSL_HEADER);
 
-  Proc::on_output = wake_ui;
+  Proc::on_output = wake_output;
   app.init();
   remote::init(app);
   update::init(app);
@@ -104,14 +108,18 @@ int main(int argc, char** argv) {
   theme::apply_style(theme::scale);
   float styled_scale = theme::scale;
 
-  double busy_until = 0;
+  double busy_until = 0, drawn = 0;
   while (!glfwWindowShouldClose(g_window)) {
     // ImGui opens popups a frame after the click, so keep drawing for a moment after any input.
     double t = util::now();
-    bool quick = app.animating() || remote::animating() || t < busy_until || io.MouseDown[0];
-    double pause = ui::wheel_moving() ? 1.0 / 120 : quick ? 1.0 / 60 : 0.5;
+    bool quick = remote::animating() || t < busy_until || io.MouseDown[0];
+    double pause = ui::wheel_moving() ? 1.0 / 120 : quick ? 1.0 / 60 : app.animating() ? 1.0 / 20 : 0.5;
     glfwWaitEventsTimeout(pause);
-    if (util::now() - t < pause - 0.002) busy_until = util::now() + 0.3;
+    // Without input, a working chat's spinner and text are drawn 20 times a second at most.
+    auto only_output = [] { return g_output && !g_woken && ImGui::GetCurrentContext()->InputEventsQueue.empty(); };
+    for (double left; pause > 0.04 && only_output() && (left = drawn + 1.0 / 20 - util::now()) > 0.001;) glfwWaitEventsTimeout(left);
+    if (util::now() - t < pause - 0.002 && !only_output()) busy_until = util::now() + 0.3;
+    g_woken = g_output = false, drawn = util::now();
     plat::resync_held(g_window);
     app.pump();
     remote::pump();

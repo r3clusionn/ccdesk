@@ -23,6 +23,8 @@
 
 using namespace theme;
 
+void wake_ui();
+
 namespace {
 struct Pty {
 #ifdef _WIN32
@@ -95,9 +97,7 @@ struct Pty {
 #endif
     return true;
   }
-  static void wake() {
-    if (Proc::on_output) Proc::on_output();
-  }
+  static void wake() { wake_ui(); }
   void push(const char* b, size_t n) {
     for (;;) {  // `yes` must not fill the memory
       std::unique_lock l(m);
