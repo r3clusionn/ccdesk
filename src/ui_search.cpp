@@ -349,7 +349,7 @@ void App::draw_search(float w, float h) {
       ImGui::Dummy(ImVec2(0, S(1)));
       ImGui::Dummy(ImVec2(S(10), 0));
       ImVec2 q0 = ImGui::GetCursorScreenPos();
-      ui::dtext(dl, ImVec2(p.x + x, q0.y + ts * 0.42f), l.you ? "You" : "Claude", F.semi, ts * 0.76f, l.you ? accent : link);
+      ui::dtext(dl, ImVec2(p.x + x, q0.y + ts * 0.42f), l.you ? "You" : "Claude", F.semi, ts * 0.76f, l.you ? accent : theme::link);
       ui::dtext(dl, ImVec2(p.x + x + S(54), q0.y + ts * 0.42f), util::fmt_date(l.ts, "%b %d, %H:%M").c_str(), F.ui, ts * 0.74f, faint);
       ImGui::SetCursorScreenPos(ImVec2(p.x + x, q0.y + ts * 1.1f));
       marked(l.text, G.words, iw - x - S(12), ts * 0.86f, full ? 4 : 2, mix(text, dim, 0.25f));
@@ -362,7 +362,7 @@ void App::draw_search(float w, float h) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (ImGui::IsMouseReleased(0) && ImGui::GetIO().MouseDragMaxDistanceSqr[0] < S(4) * S(4)) open(g.si, &l);
       }
-      dl->AddRectFilled(ImVec2(p.x + S(22), p.y + S(4)), ImVec2(p.x + S(24), e.y - S(4)), alpha(l.you ? accent : link, 0.5f), S(1));
+      dl->AddRectFilled(ImVec2(p.x + S(22), p.y + S(4)), ImVec2(p.x + S(24), e.y - S(4)), alpha(l.you ? accent : theme::link, 0.5f), S(1));
       sp.Merge(dl);
       ImGui::PopID();
     }
