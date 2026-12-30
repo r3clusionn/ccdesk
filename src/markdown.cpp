@@ -638,6 +638,7 @@ void sel_begin() {
   if (g_sel.copy) g_sel.text.clear(), g_sel.gap = g_sel.tabs = 0, g_sel.mark.clear();
 }
 
+bool sel_any() { return g_sel.has; }
 bool sel_dragging() { return g_sel.dragging && sel_here(); }
 
 void sel_item(int i, float screen_top) {
@@ -831,6 +832,8 @@ static void draw_para(const Para& p, ImVec2 o, Ctx& cx) {
             hooks.open_link(url);
           } else if (plat::is_abs(url) || url.starts_with("file://")) {
             if (hooks.open_path) hooks.open_path(plat::norm(plat::from_file_url(url)));
+          } else if (size_t c = url.find(':'); hooks.open_path && !url.starts_with("#") && (c == std::string::npos || url.find('/') < c || url.find('.') < c)) {
+            hooks.open_path(url);
           } else {
             util::open_url(url);
           }

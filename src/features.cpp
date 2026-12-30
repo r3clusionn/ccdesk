@@ -435,14 +435,7 @@ void App::ask_fresh(Session* s) {
   else ask_next(s, true, s->account, full_until(s->account, s) > 0);
 }
 
-// another account can't read this one's thinking blocks, so note the reasoning first
-static const char* kCarryPrompt =
-    "This conversation is about to move to another Claude account. Your earlier private reasoning won't carry over "
-    "there (thinking only works on the account that wrote it), but this chat's visible messages will. In at most 25 "
-    "lines, write down what that reasoning holds that isn't already visible in the chat: current hypotheses and how "
-    "sure you are, the plan and the next step, numbers or file:line facts you were relying on, and what you ruled out "
-    "and why. Plain text, no preamble, no tool calls. Don't continue the task in this turn.";
-
+// some models' thinking only works on the account that wrote it
 bool App::account_tied(Session* s) {
   if (!s) return false;
   std::string m = util::lower(s->model_resolved.empty() ? s->model : s->model_resolved);
@@ -453,38 +446,13 @@ bool App::account_tied(Session* s) {
   return false;
 }
 
-bool App::can_carry(Session* s) {
-  return s && s->alive && s->has_history && account_tied(s) && !acc_limited(s->account) && !docs_first.count(s->id) &&
-         store.cfg.value("carry_reasoning", true);
-}
-
-void App::carry_then_switch(Session* s, int a) {
-  if (!s || a < 0 || a >= (int)acc.list.size() || a == s->account) return;
-  take_back(s);
-  if (!can_carry(s)) {
-    switch_account(s, a, true);
-    return;
-  }
-  HandoffSrc src{s->id, s->cwd, s->title, s->account, s->model, s->effort, s->handoff, s->handoff_path, s};
-  DocsFirst d{src, 0, false, util::now(), 3};
-  d.to_account = a;
-  docs_first[s->id] = d;
-  s->add_note("Writing a carry-over note of Claude's reasoning before moving to " + acc.list[a].name + "…", ItemKind::Note);
-  toast("Carry-over note first, then " + acc.list[a].name + " (press Stop to cancel the move)");
-}
-
 void App::docs_first_check() {
   for (auto it = docs_first.begin(); it != docs_first.end();) {
     auto& d = it->second;
     Session* s = find(it->first);
     bool go = false;
     if (d.then && (!s || !s->alive)) {
-      int then = d.then, a = d.to_account;
       it = docs_first.erase(it);
-      if (then == 3 && s) {
-        switch_account(s, a, true);
-        return;
-      }
       continue;
     }
     if (!s || !s->alive) {
@@ -498,8 +466,6 @@ void App::docs_first_check() {
         d.sent = true;
         d.from = s->items.size();
         d.idle = util::now();
-        if (d.then == 3) s->send(kCarryPrompt);
-        else
         s->send(docs_prompt(s->cwd) + (d.then == 1 ? "\n\nThe chat gets compacted right after this, so finish the edits in this turn."
                                        : d.then == 2 ? "\n\nThis session closes right after this, so finish the edits in this turn; don't leave them to a background helper."
                                                      : "\n\nA fresh session starts right after this, so finish the edits in this turn; don't leave them "
@@ -512,7 +478,7 @@ void App::docs_first_check() {
           if (s->items[i].kind == ItemKind::Note && s->items[i].text == "Stopped") stopped = true;
         }
         if (stopped) {
-          toast(d.then == 3 ? "Stopped, so it stays on this account." : d.then == 1 ? "Stopped, so it wasn't compacted." : d.then == 2 ? "Stopped, so the session stays open." : "Stopped, so the fresh session wasn't opened.", warn);
+          toast(d.then == 1 ? "Stopped, so it wasn't compacted." : d.then == 2 ? "Stopped, so the session stays open." : "Stopped, so the fresh session wasn't opened.", warn);
           it = docs_first.erase(it);
           go_on_there.erase(s->id);
           s->resume_auto();
@@ -524,17 +490,6 @@ void App::docs_first_check() {
     if (!go) {
       ++it;
       continue;
-    }
-    if (d.then == 3) {
-      int a = d.to_account;
-      bool wrote = false;
-      for (size_t i = d.from; i < s->items.size(); i++)
-        if (s->items[i].kind == ItemKind::Text && !util::trim(s->items[i].text).empty()) wrote = true;
-      bool err = d.src.docs == 2;
-      it = docs_first.erase(it);
-      if (!wrote || err) toast("Couldn't write the carry-over note; switching without it.", warn);
-      switch_account(s, a, true);
-      return;
     }
     if (d.then) {
       int then = d.then;
@@ -837,7 +792,7 @@ bool App::handle_remote_prompt(Session* s, const std::string& text) {
           "” (Remote Control is turned back on for it automatically).");
     std::string id = s->id;
     after(3, [this, id, target] {
-      if (Session* ss = find(id)) carry_then_switch(ss, target);
+      if (Session* ss = find(id)) switch_account(ss, target, true);
     });
     return true;
   }

@@ -2,6 +2,7 @@
 #include <cmath>
 
 #include "app.h"
+#include "remote.h"
 #include "implot.h"
 
 using namespace theme;
@@ -288,8 +289,12 @@ void App::draw_usage(float W, float H) {
   std::string tip =
       "Counted from your Claude Code transcripts, every account together.\n"
       "API cost is an estimate: what the same tokens would cost at Anthropic's API prices (December 2026). Your plan doesn't bill you for it.";
+  if (!snap.others.empty())
+    tip += "\nTogether with " + util::join(snap.others, ", ") + ": linked computers tell each other what they counted. What the other one counted last stays in when it's off.";
+  else if (remote::have_pc() || remote::serving())
+    tip += "\nOnly this computer so far. The linked one's tokens are added when the two are connected.";
   if (t_all.unpriced > 0) tip += "\n" + util::fmt_tokens(t_all.unpriced) + " tokens are not in the cost: no price known for their model.";
-  head(IC_DOLLAR, ui::tint(3), "Tokens and API cost", tip.c_str());
+  head(IC_DOLLAR, ui::tint(3), snap.others.empty() ? "Tokens and API cost" : snap.others.size() == 1 ? "Tokens and API cost, both computers" : "Tokens and API cost, all computers", tip.c_str());
   if (snap.scanning && snap.days.empty()) {
     ImGui::SameLine(0, S(12));
     ui::spinner(S(8), accent);

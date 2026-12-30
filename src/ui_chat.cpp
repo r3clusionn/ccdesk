@@ -18,6 +18,8 @@
 
 using namespace theme;
 
+void wake_output();
+
 namespace {
 std::string strip_ansi(const std::string& s) {
   std::string out;
@@ -127,9 +129,11 @@ std::map<std::pair<const Session*, int>, ToolCache> g_tool_cache;
 std::map<std::pair<const Session*, int>, bool> g_think_open;
 
 struct ChatState {
-  bool stick = true;
+  bool stick = true;  // follow new output
+  bool held = false, held_stick = false;
   float last_max = 0;
-  std::map<int, float> heights;
+  struct Laid { float h = 0, w = 0, ts = 0; };
+  std::map<int, Laid> heights;
   std::map<int, float> ypos;
 };
 std::map<const Session*, ChatState> g_chat;
@@ -228,11 +232,58 @@ bool back_to_default(float ts) {
 }  // namespace
 
 void forget_chat_state(const Session* s) { g_chat.erase(s); }
+void follow_chat(const Session* s) { g_chat[s].stick = true; }
 
 static bool is_limit_error(const std::string& t) {
   if (t.size() > 600) return false;
   return util::icontains(t, "usage limit") || util::icontains(t, "limit reached") || util::icontains(t, "hit your") ||
          util::icontains(t, "rate limit") || util::icontains(t, "5-hour limit") || util::icontains(t, "weekly limit");
+}
+
+// Files Claude sent you (SendUserFile): the pictures themselves, and each with its buttons.
+static bool draw_sent(App& app, Session* s, ToolCall& t, float w) {
+  if (!t.has_result || t.is_error) return false;
+  auto files = s->sent_files(t);
+  if (files.empty()) return false;
+  float ts = text_size();
+  ImGui::PushID(t.id.c_str());
+  std::string cap = t.input.contains("caption") && t.input["caption"].is_string() ? t.input["caption"].get<std::string>() : "";
+  if (!cap.empty()) {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+    ui::text(cap.c_str(), F.ui, ts * 0.9f);
+    ImGui::PopTextWrapPos();
+  }
+  for (int i = 0; i < (int)files.size(); i++) {
+    const std::string& p = files[i];
+    ImGui::PushID(i);
+    std::string kind = file_kind(p);
+    bool there = util::exists(p), picture = there && (kind == "image" || kind == "svg");
+    if (picture) {
+      if (const Tex* tx = images::file(p); tx && !tx->failed && tx->w > 0 && tx->h > 0) {
+        float k = std::min({1.0f, std::min(w, S(480)) / tx->w, S(320) / tx->h});
+        ImGui::Image((ImTextureID)tx->imid(), ImVec2(tx->w * k, tx->h * k));
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand), ui::tooltip("Click to enlarge");
+        if (ImGui::IsItemClicked()) app.view_img = p;
+      }
+    }
+    std::string line = std::string(picture ? IC_IMAGE : IC_FILE) + "  " + util::basename(p) +
+                       (there ? "  ·  " + util::fmt_size((double)util::fsize(p)) : std::string("  ·  not here any more"));
+    ImGui::AlignTextToFramePadding();
+    ui::text(line.c_str(), F.medium, ts * 0.86f, there ? 0 : faint);
+    if (there) {
+      ImGui::SameLine(0, S(12));
+      if (ui::ghost_button(IC_EXTERNAL "  Open")) app.open_path(p);
+      ImGui::SameLine();
+      if (ui::ghost_button(IC_FOLDER_OPEN "  Show folder")) util::open_url(util::dirname(p));
+      ImGui::SameLine();
+      if (picture && ui::ghost_button(IC_COPY "  Copy picture")) app.copy_picture(p);
+      if (!picture && ui::ghost_button(IC_COPY "  Copy path")) util::set_clipboard(p);
+    }
+    if (ImGui::IsItemHovered()) ui::tooltip(util::tilde(p).c_str());
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  return true;
 }
 
 static void draw_tool(App& app, Session* s, ToolCall& t, float w) {
@@ -1457,7 +1508,7 @@ static void hover_actions(App& app, const std::string& src, ImVec2 tl, ImVec2 br
       for (auto& i : *imgs)
         if (i != "[image]" && util::exists(i)) img = i;
     if (!img.empty() && util::trim(src).empty())
-      plat::copy_image(img);
+      app.copy_picture(img);
     else util::set_clipboard(src);
     copied_id = cid, copied_t = util::now();
   }
@@ -1642,7 +1693,10 @@ static void draw_item(App& app, Session* s, int idx, float w) {
       break;
     }
     case ItemKind::Tool: {
-      if (it.tool >= 0 && it.tool < (int)s->tools.size()) draw_tool(app, s, s->tools[it.tool], w);
+      if (it.tool >= 0 && it.tool < (int)s->tools.size()) {
+        ToolCall& t = s->tools[it.tool];
+        if (t.name != "SendUserFile" || !draw_sent(app, s, t, w - S(8))) draw_tool(app, s, t, w);
+      }
       break;
     }
     case ItemKind::Side: {
@@ -1840,10 +1894,19 @@ void App::draw_chat(Session* s, float w, float h) {
   ui::vscroll_only();
   md::sel_begin();
   float scroll_y = ImGui::GetScrollY(), scroll_max = ImGui::GetScrollMaxY();
-  if (ImGui::GetIO().MouseWheel != 0 && ImGui::IsWindowHovered()) st.stick = false;
-  const bool at_end = scroll_max - scroll_y < S(30);
-  if (md::sel_dragging()) st.stick = false;  // following new text would undo the scrolling a drag past the edge does
-  else if (at_end && !ui::wheel_up()) st.stick = true;
+  // Only going up lets go of the end; output that arrives meanwhile doesn't.
+  if (ImGui::GetIO().MouseWheel > 0 && scroll_max > 0 && ImGui::IsWindowHovered()) st.stick = st.held_stick = false;
+  const bool at_end = std::min(scroll_max, st.last_max) - scroll_y < S(30);
+  st.last_max = scroll_max;
+  const bool on_bar = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == ImGui::GetWindowScrollbarID(ImGui::GetCurrentWindow(), ImGuiAxis_Y);
+  if (md::sel_dragging()) {  // following new text would undo the scrolling a drag past the edge does
+    if (!st.held) st.held = true, st.held_stick = st.stick;
+    st.stick = false;
+  } else {
+    if (std::exchange(st.held, false) && st.held_stick && !md::sel_any()) st.stick = true;
+    if (on_bar) st.stick = false;
+    else if (at_end && !ui::wheel_up()) st.stick = true;
+  }
   ImGui::Dummy(ImVec2(0, S(18)));
   ImGui::Indent(x_pad);
 
@@ -1902,6 +1965,8 @@ void App::draw_chat(Session* s, float w, float h) {
     ImGui::SameLine(0, S(10));
     ui::text("Loading chat", F.medium, text_size() * 0.9f, dim);
   }
+  float shift = 0;
+  const double measure_until = util::now() + 0.003;
   for (int i = 0; i < (int)s->items.size() && !s->hist_; i++) {
     Item& it = s->items[i];
     if (!it.parent.empty()) continue;
@@ -1916,28 +1981,34 @@ void App::draw_chat(Session* s, float w, float h) {
     if (i == find_item) find_y = ImGui::GetCursorPosY();
     md::sel_item(i, y);
     auto hit = st.heights.find(i);
-    bool force = (fd.jump && i == find_item) || md::sel_needs(y, hit != st.heights.end() ? hit->second : -1);
-    bool streaming = it.streaming || (it.kind == ItemKind::Tool && it.tool >= 0 && !s->tools[it.tool].has_result);
-    if (!force && hit != st.heights.end() && !streaming && (y + hit->second < clip_min.y - S(400) || y > clip_max.y + S(400)) &&
-        !(it.kind == ItemKind::Tool && s->tools[it.tool].open)) {
-      ImGui::Dummy(ImVec2(col_w, hit->second));
+    const bool met = hit != st.heights.end(), known = met && hit->second.w == col_w && hit->second.ts == ts;
+    bool force = (fd.jump && i == find_item) || md::sel_needs(y, met ? hit->second.h : -1);
+    bool live = it.streaming || (it.kind == ItemKind::Tool && it.tool >= 0 && (!s->tools[it.tool].has_result || s->tools[it.tool].open));
+    // never drawn: estimate, since laying out a long chat takes seconds
+    float slot = met ? hit->second.h
+                 : it.kind == ItemKind::Tool ? ts * 1.7f
+                 : it.shown() == ItemKind::Thinking ? ts * 1.45f
+                 : ts * 1.6f * (1 + (float)it.text.size() / std::max(20.0f, col_w / (ts * 0.5f))) + (it.kind == ItemKind::User ? S(30) : 0);
+    const bool above = y + slot <= clip_min.y;
+    // going up, the next few screens get their real height early, a few ms per frame
+    bool far_off = y + slot < clip_min.y - S(400) || y > clip_max.y + S(400);
+    bool ahead = above && !known && y + slot > clip_min.y - S(4000) && util::now() < measure_until;
+    if (far_off && !ahead && !force && !live) {
+      ImGui::Dummy(ImVec2(col_w, std::max(0.0f, slot - ImGui::GetStyle().ItemSpacing.y)));
       continue;
-    }
-    if (!force && hit == st.heights.end() && !streaming && !(it.kind == ItemKind::Tool && s->tools[it.tool].open)) {
-      // never drawn yet: estimate, since laying out a long chat takes seconds
-      float ts_ = text_size();
-      float est = it.kind == ItemKind::Tool ? ts_ * 1.7f : it.shown() == ItemKind::Thinking ? ts_ * 1.45f
-                : ts_ * 1.6f * (1 + (float)it.text.size() / std::max(20.0f, col_w / (ts_ * 0.5f))) + (it.kind == ItemKind::User ? S(30) : 0);
-      if (y > clip_max.y + S(400) || y + est < clip_min.y - S(400)) {
-        ImGui::Dummy(ImVec2(col_w, est));
-        continue;
-      }
     }
     float y0 = ImGui::GetCursorPosY();
     md::find_item(findable(it) ? i : -1);
+    if (above && !known) ImGui::PushClipRect(clip_min, clip_min, false);
     draw_item(*this, s, i, col_w);
+    if (above && !known) ImGui::PopClipRect();
     md::find_item(-1);
-    st.heights[i] = ImGui::GetCursorPosY() - y0;
+    float got = ImGui::GetCursorPosY() - y0;
+    st.heights[i] = {got, col_w, ts};
+    if (above && got != slot) {  // keep what you're reading where it is
+      shift += got - slot;
+      ImGui::SetCursorPosY(y0 + slot);
+    }
   }
   draw_limit_card(s, col_w);
   if (s->busy) {
@@ -1955,9 +2026,17 @@ void App::draw_chat(Session* s, float w, float h) {
   }
   ImGui::Dummy(ImVec2(0, S(26)));
   ImGui::Unindent(x_pad);
-  if (st.stick && (ImGui::GetScrollMaxY() > 0)) ImGui::SetScrollY(ImGui::GetScrollMaxY());
+  if (st.stick) ImGui::SetScrollY(1e9f);
   if (fd.open) draw_find_bar(s, fd, st, find_item, find_y, w, list_h);
   md::sel_end();
+  if (shift != 0) {
+    if (shift > 0) ImGui::Dummy(ImVec2(0, shift));
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    win->Scroll.y = std::max(0.0f, win->Scroll.y + shift);
+    if (win->ScrollTarget.y < 1e9f) win->ScrollTarget.y = std::max(0.0f, win->ScrollTarget.y + shift);
+    st.last_max += shift;
+    wake_output();
+  }
   ImGui::EndChild();
 
   if (!st.stick && !at_end) {

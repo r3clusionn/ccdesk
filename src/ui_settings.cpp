@@ -546,15 +546,20 @@ static void limits_sec(App& app) {
       if (slider(&pw, 70, 99.5f, false, buf)) cfg["wrap_up_week_pct"] = std::round(pw * 2) / 2, touch();
       row_end();
     }
+    if (row("Room kept for each Opus subagent", "Subagents report back this much earlier, for each one running. Sonnet counts half, Haiku a fifth, Fable double, and one with a big context more.",
+            S(250), "wrap up subagents agents early report")) {
+      float room = cfg.value("agent_room_pct", 2.5);
+      char buf[32];
+      if (room > 0) snprintf(buf, sizeof buf, "%.1f%%", room);
+      else snprintf(buf, sizeof buf, "off");
+      if (slider(&room, 0, 6, false, buf)) cfg["agent_room_pct"] = std::round(room * 2) / 2, touch();
+      row_end();
+    }
   }
   if (app.acc.list.size() < 2) return;
   group("With more than one account");
   app.draw_spacing();
   flag("Ask before moving a big chat", "guard_account", true, "The other account has to read the whole chat again, so the next message costs more.", "account guard");
-  flag("Take Claude's reasoning along", "carry_reasoning", true,
-       "On Opus 5.6 and Fable 5.2, Claude's earlier reasoning only works on the account that wrote it. Before a move, Claude writes a short note of its ideas and plan in the chat. "
-       "Costs one short turn.",
-       "account carry");
 }
 
 static void tokens_sec(App& app) {

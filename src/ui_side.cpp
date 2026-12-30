@@ -647,6 +647,9 @@ static void artifacts_tab(App& app, Session* s) {
       else app.open_html(a.content, a.title);
     }
   }
+  bool picture = a.kind == "image" || a.kind == "svg";
+  if (picture && ui::button(IC_COPY "  Copy picture", ImVec2(-1, 0), true)) app.copy_picture(a.path, a.content);
+  if (a.kind == "file" && ui::button(IC_EXTERNAL "  Open", ImVec2(-1, 0), true)) app.open_path(a.path);
   if (!a.path.empty()) {
     if (ui::ghost_button(IC_FOLDER_OPEN "  Show folder")) util::open_url(util::dirname(a.path));
     ImGui::SameLine();

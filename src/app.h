@@ -262,14 +262,11 @@ struct App {
     size_t from = 0;
     bool sent = false;
     double idle = 0;
-    int then = 0;  // 0 fresh session, 1 compact, 2 close, 3 switch account
-    int to_account = -1;
+    int then = 0;  // 0 fresh session, 1 compact, 2 close
   };
   std::map<std::string, DocsFirst> docs_first;
   bool docs_before_fresh(HandoffSrc& src);
   bool account_tied(Session* s);
-  bool can_carry(Session* s);
-  void carry_then_switch(Session* s, int a);
   bool docs_behind(Session* s);
   void compact_session(Session* s);
   bool close_with_docs(Session* s);
@@ -392,6 +389,12 @@ struct App {
   bool wrap_up(Session* s);
   void wrap_up_now(Session* s, const std::string& why, bool limit = false);
   void pump_wrapup();
+  double agent_room(const std::string& model, double ctx);
+  double agents_room(int account);
+  std::string usage_close(Session* s, double room, double* reset = nullptr);
+  std::string may_spawn(Session* s, const std::string& model);
+  void stop_agents(Session* s, const std::string& why, double until);
+  void pump_agents();
   void draw_limit_menu(Session* s);
   void draw_status_chips(Session* s, float x_end);
   bool draw_activity(Session* s, float x0, float x_end, float cy);
@@ -560,6 +563,7 @@ struct App {
   std::string camera_device();
   void capture_camera(std::function<void(const std::string&)> done);
   std::string paste_clipboard_image();
+  void copy_picture(const std::string& path, const std::string& svg_text = "");
   void add_attachments(Composer& c, const std::vector<std::string>& paths);
   float attachments_height(const Composer& c);
   void draw_attachments(Composer& c, float w);
@@ -574,6 +578,8 @@ struct App {
   void open_html(const std::string& html, const std::string& title);
   void open_mermaid(const std::string& src);
   void open_path(const std::string& path);
+  std::string find_path(const std::string& path);
+  void open_browser(const std::string& path, const std::string& anchor = "");
   void save_config();
   LaunchCfg launch_cfg(Session& s);
   std::string handoff_instructions(const Session& s) const;

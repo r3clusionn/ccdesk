@@ -490,6 +490,83 @@ static std::string find_wrapup(const std::string& start) {
   return best.empty() ? "" : dir + "/" + best;
 }
 
+// ---------------------------------------------------------------- subagents near the limit
+// A subagent's report costs one more long reply, and the chat has to read it, so they are stopped before the
+// chat's own wrap-up line, by a share of the limit for each: agent_room_pct for an Opus one with up to 50k of
+// context, more with more.
+
+double App::agent_room(const std::string& model, double ctx) {
+  double w = model.find("haiku") != std::string::npos ? 0.2 : model.find("sonnet") != std::string::npos ? 0.5 : model.find("fable") != std::string::npos ? 2 : 1;
+  return store.cfg.value("agent_room_pct", 2.5) * w * std::clamp(0.5 + ctx / 100000, 1.0, 2.5);
+}
+
+// For every subagent running or starting on this account, in all chats: they share the limit.
+double App::agents_room(int account) {
+  double room = 0, now = util::now();
+  for (auto& s : sessions) {
+    if (!s->alive || s->account != account) continue;
+    std::erase_if(s->spawning, [&](const Subagent& a) { return now - a.since > 20; });
+    for (auto& [id, a] : s->agents) room += agent_room(a.model, a.ctx);
+    for (auto& a : s->spawning) room += agent_room(a.model, 0);
+  }
+  return room;
+}
+
+std::string App::usage_close(Session* s, double room, double* reset) {
+  auto& u = acc.list[std::clamp(s->account, 0, (int)acc.list.size() - 1)].usage;
+  double now = util::now();
+  auto done = [&](double r) {
+    return warned(s, r) || std::any_of(s->agents_stopped_for.begin(), s->agents_stopped_for.end(), [&](double x) { return std::fabs(x - r) < 120; });
+  };
+  bool five = u.five_reset > now && u.five >= std::max(50.0, store.cfg.value("wrap_up_pct", 90.0) - room) && !done(u.five_reset);
+  // a percent of the week is several times as many tokens as one of the 5 hours
+  bool week = u.week_reset > now && u.week >= std::max(80.0, store.cfg.value("wrap_up_week_pct", 98.0) - room / 6) && !done(u.week_reset);
+  if (!five && !week) return "";
+  if (reset) *reset = five ? u.five_reset : u.week_reset;
+  char why[200];
+  snprintf(why, sizeof why, "Usage is at %d%% of the %s limit (resets %s).", (int)(five ? u.five : u.week), five ? "5-hour" : "weekly",
+           util::fmt_clock(five ? u.five_reset : u.week_reset).c_str());
+  return why;
+}
+
+std::string App::may_spawn(Session* s, const std::string& model) {
+  if (!wrap_up(s) || store.cfg.value("agent_room_pct", 2.5) <= 0) return "";
+  std::string why = s->agents_stop.empty() ? usage_close(s, agents_room(s->account) + agent_room(model, 0)) : s->agents_stop;
+  if (why.empty()) return "";
+  return "[CCDesk] " + why + " That leaves no room for another subagent and its report. Don't start subagents: do the work yourself, or leave it for later and say so.";
+}
+
+void App::stop_agents(Session* s, const std::string& why, double until) {
+  if (store.cfg.value("agent_room_pct", 2.5) <= 0) return;
+  bool was = !s->agents_stop.empty();
+  s->agents_stop = why;
+  s->agents_stop_until = until;
+  for (auto& [id, a] : s->agents)
+    if (!was) a.told = -1;
+  if (was || s->agents.empty()) return;
+  int n = (int)s->agents.size();
+  s->add_note(std::string(IC_GAUGE "  Told ") + (n == 1 ? "the running subagent" : std::to_string(n) + " running subagents") + " to report now: " + why);
+}
+
+void App::pump_agents() {
+  static double last = 0;
+  if (util::now() - last < 2) return;
+  last = util::now();
+  for (auto& sp : sessions) {
+    Session* s = sp.get();
+    if (s->agents_stop_until > 0 && util::now() > s->agents_stop_until) s->agents_stop.clear(), s->agents_stop_until = 0;
+    if (!s->alive || s->retired || s->agents.empty() || !s->agents_stop.empty() || !wrap_up(s)) continue;
+    skip_old_warning(s);
+    double reset = 0;
+    std::string why = usage_close(s, agents_room(s->account), &reset);
+    if (why.empty()) continue;
+    std::erase_if(s->agents_stopped_for, [](double r) { return r < util::now(); });
+    s->agents_stopped_for.push_back(reset);
+    stop_agents(s, why, reset);
+    if (!s->agents_stop.empty()) notify("Subagents report before the limit", (s->title.empty() ? "Session" : s->title) + ": " + why, s);
+  }
+}
+
 void App::wrap_up_now(Session* s, const std::string& why, bool limit) {
   if (!s || !s->alive || wrapping.count(s->id)) return;
   bool git = git_cfg(s).mode != "off";
@@ -497,7 +574,7 @@ void App::wrap_up_now(Session* s, const std::string& why, bool limit) {
   util::mkdirs(util::dirname(path));
   std::string p = "[CCDesk] " + why +
                   " Wrap up now, so a new session can carry on without re-reading this chat. Do all of it in this turn "
-                  "(subagents are fine, but wait for them):\n"
+                  "(start no new subagents; wait for any still running and use what they found):\n"
                   "1. Get to a safe stopping point: no half-made edits, the code builds. Don't start new long runs; note any "
                   "that are still running and where their output goes. Cancel your scheduled repeats (/loop, cron jobs, wakeups): CCDesk "
                   "starts the loop again in the new session. List any other schedule in the handoff.\n"
@@ -511,11 +588,13 @@ void App::wrap_up_now(Session* s, const std::string& why, bool limit) {
   s->pause_goal();
   if (!s->loop.empty()) s->carry_loop = s->loop;
   wrapping[s->id] = {path, util::now(), limit};
+  stop_agents(s, why, limit ? next_reset(s->account, s) : 0);
   s->send(p, s->busy ? "next" : "");
   s->add_note(std::string(IC_SAVE "  Asked Claude to wrap up (docs and a handoff): ") + why);
 }
 
 void App::pump_wrapup() {
+  pump_agents();
   for (auto& sp : sessions) {
     Session* s = sp.get();
     if (s->busy) s->last_busy_at = util::now();

@@ -1,5 +1,5 @@
 project('ccdesk', ['c', 'cpp'],
-  version : '1.0.1',
+  version : '1.0.2',
   default_options : ['cpp_std=c++23', 'c_std=gnu11', 'buildtype=release',
                      'b_ndebug=if-release', 'warning_level=1'])
 
@@ -102,7 +102,7 @@ app_src = files(
   'src/drafts.cpp', 'src/extras.cpp', 'src/features.cpp', 'src/git.cpp', 'src/glb.cpp', 'src/highlight.cpp',
   'src/images.cpp', 'src/machines.cpp', 'src/main.cpp', 'src/markdown.cpp', 'src/mathtex.cpp', 'src/net.cpp',
   'src/next.cpp', 'src/optional.cpp', 'src/overnight.cpp', 'src/panes.cpp', 'src/proc.cpp',
-  'src/progress.cpp', 'src/remote.cpp', 'src/remote_ts.cpp', 'src/session.cpp', 'src/spacing.cpp',
+  'src/progress.cpp', 'src/remote.cpp', 'src/remote_ts.cpp', 'src/bundle.cpp', 'src/session.cpp', 'src/spacing.cpp',
   'src/store.cpp', 'src/streak.cpp', 'src/term_vt.cpp', 'src/theme.cpp', 'src/today.cpp', 'src/tokens.cpp',
   'src/tools.cpp', 'src/ui_chat.cpp', 'src/ui_help.cpp', 'src/ui_kit.cpp', 'src/ui_library.cpp',
   'src/ui_media.cpp', 'src/ui_plugins.cpp', 'src/ui_projects.cpp', 'src/ui_prompts.cpp', 'src/ui_search.cpp',

@@ -377,6 +377,7 @@ void price_reply(TokCount& c, std::string_view model, std::string_view u) {
 void TokenStats::start() {
   if (thr_.joinable()) return;
   stop_ = false;
+  load_others();
   thr_ = std::thread([this] { run(); });
 }
 
@@ -396,6 +397,95 @@ void TokenStats::snapshot(TokenStats& out) {
   out.models = models;
   out.scanned_at = scanned_at;
   out.scanning = scanning;
+  out.others.clear();
+  for (auto& [id, o] : others_) {
+    out.others.push_back(o.name);
+    for (auto& [d, accs] : o.days)
+      for (auto& [a, c] : accs) out.days[d][a].add(c);
+    for (auto& [m, c] : o.models) out.models[m].add(c);
+  }
+}
+
+// ---- the counts of a linked computer: ~/.config/ccdesk/tokens-shared.json {"id": this one, "others": {id: {"name", "counts"}}}
+static std::string shared_file() { return util::home() + "/.config/ccdesk/tokens-shared.json"; }
+
+static json tok_json(const TokCount& c) {
+  return {c.input, c.output, c.cache_read, c.cache_write, c.messages, c.c_input, c.c_output, c.c_read, c.c_write, c.c_web, c.unpriced};
+}
+static bool tok_read(const json& j, TokCount& c) {
+  if (!j.is_array() || j.size() != 11) return false;
+  double v[11];
+  for (size_t i = 0; i < 11; i++) {
+    if (!j[i].is_number() || !((v[i] = j[i].get<double>()) >= 0) || v[i] > 1e15) return false;
+  }
+  c.input = v[0], c.output = v[1], c.cache_read = v[2], c.cache_write = v[3], c.messages = (int)std::min(v[4], 2e9);
+  c.c_input = v[5], c.c_output = v[6], c.c_read = v[7], c.c_write = v[8], c.c_web = v[9], c.unpriced = v[10];
+  return true;
+}
+
+double TokenStats::counted_at() {
+  std::lock_guard lk(mu_);
+  return scanned_at;
+}
+
+std::string TokenStats::own() {
+  std::lock_guard lk(mu_);
+  json d = json::object(), m = json::object();
+  for (auto& [day, accs] : days)
+    for (auto& [a, c] : accs) d[day][a] = tok_json(c);
+  for (auto& [n, c] : models) m[n] = tok_json(c);
+  return json{{"id", id_}, {"days", std::move(d)}, {"models", std::move(m)}}.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+bool TokenStats::read_counts(const std::string& text, Other& o, std::string& id) {
+  json j = json::parse(text, nullptr, false);
+  if (!j.is_object() || !j["id"].is_string() || !j["days"].is_object() || !j["models"].is_object()) return false;
+  id = j["id"];
+  if (id.empty() || id.size() > 100) return false;
+  for (auto& [day, accs] : j["days"].items()) {
+    if (day.size() != 10 || !accs.is_object()) return false;
+    for (auto& [a, c] : accs.items())
+      if (!tok_read(c, o.days[day][a])) return false;
+  }
+  for (auto& [n, c] : j["models"].items())
+    if (!tok_read(c, o.models[n])) return false;
+  o.counts = text;
+  return true;
+}
+
+void TokenStats::load_others() {
+  json j = util::read_json(shared_file()).value_or(json::object());
+  std::lock_guard lk(mu_);
+  if (j.is_object() && j["id"].is_string()) id_ = j["id"];
+  if (j.is_object() && j["others"].is_object())
+    for (auto& o : j["others"]) {
+      if (!o.is_object() || !o["name"].is_string() || !o["counts"].is_string()) continue;
+      Other x;
+      std::string id;
+      x.name = o["name"];
+      if (read_counts(o["counts"], x, id) && id != id_) others_[id] = std::move(x);
+    }
+  if (id_.empty()) {  // saved at once: with another one after a restart, the linked computer would count this one twice
+    id_ = util::uuid4();
+    util::write_later(shared_file(), [id = id_] { return json{{"id", id}, {"others", json::object()}}.dump(); });
+  }
+}
+
+void TokenStats::add_other(const std::string& name, const std::string& counts) {
+  Other o;
+  std::string id;
+  if (!read_counts(counts, o, id)) return;
+  o.name = name;
+  json j;
+  {
+    std::lock_guard lk(mu_);
+    if (id == id_) return;
+    std::erase_if(others_, [&](auto& x) { return x.second.name == name; });
+    others_[id] = std::move(o);
+    j = {{"id", id_}, {"others", json::object()}};
+    for (auto& [k, v] : others_) j["others"][k] = {{"name", v.name}, {"counts", v.counts}};
+  }
+  util::write_later(shared_file(), [j = std::move(j)] { return j.dump(-1, ' ', false, json::error_handler_t::replace); });
 }
 
 bool TokenStats::chat(const std::string& id, std::map<std::string, TokCount>& out) {

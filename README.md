@@ -11,9 +11,11 @@ This is an unofficial project. It is not made or supported by Anthropic.
 - Several chats at once, with diffs, math, charts, images and 3D models
 - One to five Claude accounts, with the 5-hour and weekly usage of each
 - When a limit is hit: wait, or carry on in a fresh chat or on another account
+- Subagents report back before a usage limit cuts them off
+- Files Claude sends you show in the chat; pictures copy with one click
 - Task board, prompt library, search through all your chats
 - Undo for file changes, git and pull requests
-- Use the CCDesk on your PC from another computer
+- Use the CCDesk on your PC from another computer; files you open there come to you
 
 ## Install
 

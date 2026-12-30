@@ -19,4 +19,5 @@ const Tex* file(const std::string& path);
 const Tex* svg(const std::string& svg_text, float width_px, unsigned rgba_tint = 0);
 // thread-safe, no GL
 bool rasterize_svg(const std::string& svg_text, int w, int h, std::vector<unsigned char>& rgba_out);
+std::string as_png(const std::string& path, const std::string& svg_text = "");  // "" = can't
 }  // namespace images

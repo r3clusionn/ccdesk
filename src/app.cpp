@@ -1,6 +1,7 @@
 #include <cstring>
 #include <chrono>
 #include "app.h"
+#include "remote.h"
 #include "settings_ui.h"
 #include <signal.h>
 
@@ -507,6 +508,8 @@ bool App::start(Session* s) {
     acc.apply_rate(s->account, info);
     if (info.value("status", std::string()) == "rejected") note_limit(s, info.value("resetsAt", 0.0), info.value("rateLimitType", std::string()));
   };
+  s->subagent_model = store.cfg.value("subagent_model", std::string());
+  s->may_spawn = [this, s](const std::string& model) { return may_spawn(s, model); };
   s->on_turn_done = [this, s] {
     if (s->retired) return;
     if (!s->goal.empty()) after(1, [this, id = s->id] { goal_check(find(id)); });
@@ -626,6 +629,7 @@ Session* App::new_session(const std::string& proj, const std::string& first, int
 }
 
 void forget_chat_state(const Session* s);
+void follow_chat(const Session* s);
 std::vector<std::string> terminal_cmd(const std::string& title, const std::string& script);
 
 // paths go in as arguments, never into the script
@@ -721,10 +725,6 @@ void App::remove_account(int i) {
 void App::switch_account(Session* s, int a, bool force) {
   if (!s || a == s->account || a < 0 || a >= (int)acc.list.size()) return;
   if (!force && guard_switch_account(s, a)) return;
-  if (!force && can_carry(s)) {
-    carry_then_switch(s, a);
-    return;
-  }
   take_back(s);
   bool had_history = s->has_history;
   if (!s->loop.empty()) s->carry_loop = s->loop;
@@ -784,6 +784,7 @@ void App::submit(Session* s, Composer& c, const std::string& priority) {
   } back{c};
   std::string t = util::trim(c.text);
   if (t.empty() && c.attachments.empty() && c.files.empty()) return;
+  follow_chat(s);
   if (c.editing && !c.replaces.empty()) {
     if (s->busy) return toast("Claude is working. Send the changed message when it's done, or stop it first.", warn);
     for (auto& it : s->items)
@@ -1027,10 +1028,11 @@ static std::string artifact_file(const std::string& content, const std::string& 
   return p;
 }
 
-static void open_in_browser_app(const std::string& path) {
+void App::open_browser(const std::string& path, const std::string& anchor) {
+  if (remote::open(path, true, anchor)) return;
   std::string th = plat::browser();
-  if (!th.empty()) util::spawn_detached({th, "--app=" + plat::file_url(path)});
-  else util::open_url(plat::file_url(path));
+  if (!th.empty()) util::spawn_detached({th, "--app=" + plat::file_url(path) + (anchor.empty() ? "" : "#" + anchor)});
+  else plat::open(plat::file_url(path));
 }
 
 void App::open_html(const std::string& html, const std::string& title) {
@@ -1040,7 +1042,7 @@ void App::open_html(const std::string& html, const std::string& title) {
           "</title><style>body{font-family:Inter,system-ui,sans-serif;background:#151518;color:#e8e6e3;margin:24px}"
           "</style></head><body>" +
           html + "</body></html>";
-  open_in_browser_app(artifact_file(doc, "html"));
+  open_browser(artifact_file(doc, "html"));
 }
 
 void App::open_mermaid(const std::string& src) {
@@ -1058,16 +1060,41 @@ void App::open_mermaid(const std::string& src) {
       "</pre><script type=module>import mermaid from "
       "'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';mermaid.initialize({startOnLoad:true,"
       "theme:'dark'});</script></body></html>";
-  open_in_browser_app(artifact_file(doc, "html"));
+  open_browser(artifact_file(doc, "html"));
 }
 
-void App::open_path(const std::string& path) {
+std::string App::find_path(const std::string& path) {
+  auto here = [&](const std::string& p) -> std::string {
+    if (plat::is_abs(p)) return util::exists(p) ? p : "";
+    if (Session* s = cur())
+      if (std::string f = plat::norm(s->cwd + "/" + p); util::exists(f)) return f;
+    return "";
+  };
+  std::string plain;
+  for (size_t i = 0; i < path.size(); i++) {
+    if (path[i] == '%' && i + 2 < path.size() && isxdigit((unsigned char)path[i + 1]) && isxdigit((unsigned char)path[i + 2])) plain += (char)strtol(path.substr(i + 1, 2).c_str(), nullptr, 16), i += 2;
+    else plain += path[i];
+  }
+  for (std::string p : {path, plain}) {
+    p = util::expand(p);
+    if (std::string f = here(p); !f.empty()) return f;
+    size_t e = p.find_last_not_of("0123456789:-");  // a.cpp:12, a.cpp:12-20
+    if (e != std::string::npos && e + 1 < p.size() && p[e + 1] == ':')
+      if (std::string f = here(p.substr(0, e + 1)); !f.empty()) return f;
+    if (size_t h = p.rfind('#'); h != std::string::npos && h)
+      if (std::string f = here(p.substr(0, h)); !f.empty()) return f;
+  }
+  return path;
+}
+
+void App::open_path(const std::string& as_written) {
+  const std::string path = find_path(as_written);
   std::string l = util::lower(path);
   bool img = false;
   for (auto e : {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}) img |= util::ends_with(l, e);
   if (img && util::exists(path)) view_img = path;
   else if (is_model_file(path) && util::exists(path)) open_model(path);
-  else if (util::ends_with(l, ".html") || util::ends_with(l, ".htm")) open_in_browser_app(path);
+  else if (util::ends_with(l, ".html") || util::ends_with(l, ".htm")) open_browser(path);
   else util::open_url(path);
 }
 

@@ -173,7 +173,8 @@ bool Session::start(const LaunchCfg& cfg, std::string* err) {
   last_cost_ = 0;
   fatal.clear();
   pending_.clear();
-  request("initialize", json::object(), [this](const json& r, const std::string& e) {
+  auto hook = json::array({{{"matcher", nullptr}, {"hookCallbackIds", {"ccdesk"}}}});
+  request("initialize", {{"hooks", {{"PreToolUse", hook}, {"SubagentStart", hook}, {"SubagentStop", hook}}}}, [this](const json& r, const std::string& e) {
     if (!e.empty()) {
       add_note("Startup failed: " + e, ItemKind::Error);
       return;
@@ -201,6 +202,9 @@ void Session::stop() {
   bg_live.clear();
   for (auto& [id, t] : tasks) t.ended();
   loop.clear();
+  agents.clear();
+  spawning.clear();
+  agents_stop.clear();
   pending_.clear();
 }
 
@@ -428,6 +432,7 @@ void Session::handle_system(json& m) {
       bg_done.push_back({util::now(), t.description.empty() ? tid : t.description});
     t.ts = util::now();
     t.last = m;
+    if (!t.running()) agents.erase(tid);
   } else if (st == "session_state_changed") {
     std::string s = str_or(m, "state");
     if (s == "idle") busy = false;
@@ -568,6 +573,14 @@ void Session::handle_assistant(json& m, bool from_history) {
     }
     if (!from_history) live_usage(mid, u);
   }
+  if (!from_history && !parent.empty() && msg.contains("usage") && msg["usage"].is_object())
+    for (auto& [tid, t] : tasks) {
+      auto a = t.tool == parent ? agents.find(tid) : agents.end();
+      if (a == agents.end()) continue;
+      auto& u = msg["usage"];
+      a->second.model = str_or(msg, "model", a->second.model);
+      a->second.ctx = u.value("input_tokens", 0.0) + u.value("cache_read_input_tokens", 0.0) + u.value("cache_creation_input_tokens", 0.0);
+    }
   if (from_history && msg.contains("usage") && !mid.empty()) {
     if (seen_usage_.insert(mid).second) {
       auto& u = msg["usage"];
@@ -682,6 +695,7 @@ void Session::handle_user(json& m, bool from_history) {
     it.remote = true;
     it.uuid = uuid;
     add_item(std::move(it));
+    if (agents.empty()) agents_stop.clear();
     if (!busy) {
       busy = true;
       busy_since = util::now();
@@ -828,6 +842,12 @@ void Session::handle_control_request(json& m) {
     if (!skip_asking()) unread++;
     return;
   }
+  if (st == "hook_callback") {
+    json ok = {{"type", "control_response"},
+               {"response", {{"subtype", "success"}, {"request_id", rid}, {"response", hook(r.value("input", json::object()))}}}};
+    if (proc_) proc_->write_line(ok.dump(-1, ' ', false, json::error_handler_t::replace));
+    return;
+  }
   // answer, or the CLI waits
   json resp = {{"type", "control_response"},
                {"response", {{"subtype", "error"}, {"request_id", rid}, {"error", "not supported by CCDesk"}}}};
@@ -899,6 +919,7 @@ void Session::send(const std::string& text, const std::string& priority, const s
   if (text.starts_with("/goal") || text.starts_with("/loop")) auto_before_[uuid] = {goal, loop};
   track_auto(text);
   if (should_query && retired) retired = false, retired_to.clear();
+  if (show && agents.empty() && !text.starts_with("[CCDesk]")) agents_stop.clear();
   json content = json::array();
   for (auto& p : images) {
     auto data = util::read_file(p);
@@ -995,6 +1016,62 @@ void Session::request(const std::string& subtype, json extra, Callback cb) {
   extra["subtype"] = subtype;
   pending_[rid] = std::move(cb);
   proc_->write_line(json{{"type", "control_request"}, {"request_id", rid}, {"request", extra}}.dump());
+}
+
+// ---------------------------------------------------------------------------
+
+std::string Session::model_of_agent(const std::string& type, const std::string& asked) const {
+  std::string own = model_resolved.empty() ? model : model_resolved;
+  if (!asked.empty()) return asked;
+  if (auto l = init.find("agents"); l != init.end() && l->is_array())
+    for (auto& a : *l)
+      if (str_or(a, "name") == type) {
+        std::string m = str_or(a, "model");
+        if (m == "inherit") return own;
+        if (!m.empty()) return m;
+      }
+  return subagent_model.empty() ? own : subagent_model;
+}
+
+json Session::hook(const json& in) {
+  std::string ev = str_or(in, "hook_event_name"), aid = str_or(in, "agent_id"), tool = str_or(in, "tool_name");
+  if (ev == "SubagentStart" && !aid.empty()) {
+    std::string type = str_or(in, "agent_type");
+    auto& a = agents[aid] = {type, model_of_agent(type, ""), 0, util::now(), -1};
+    for (auto it = spawning.begin(); it != spawning.end(); ++it)
+      if (it->type == type) {
+        a.model = it->model;
+        spawning.erase(it);
+        break;
+      }
+  }
+  if (ev == "SubagentStop") agents.erase(aid);
+  if (ev != "PreToolUse") return json::object();
+  if (agents_stop_until > 0 && util::now() > agents_stop_until) agents_stop.clear(), agents_stop_until = 0;
+  auto answer = [](json o) {
+    o["hookEventName"] = "PreToolUse";
+    return json{{"hookSpecificOutput", o}};
+  };
+  auto deny = [&](const std::string& why) { return answer({{"permissionDecision", "deny"}, {"permissionDecisionReason", why}}); };
+
+  bool spawn = tool == "Agent" || tool == "Task" || tool == "Workflow";
+  if (spawn && may_spawn) {
+    json a = in.value("tool_input", json::object());
+    std::string type = str_or(a, "subagent_type", "general-purpose"), m = model_of_agent(type, str_or(a, "model"));
+    if (auto why = may_spawn(m); !why.empty()) return deny(why);
+    if (tool != "Workflow") spawning.push_back({type, m, 0, util::now(), -1});
+  }
+  if (aid.empty() || agents_stop.empty() || tool == "StructuredOutput" || tool == "SubagentHandback" || tool == "SendMessage") return json::object();
+  auto f = agents.find(aid);
+  if (f == agents.end()) f = agents.emplace(aid, Subagent{str_or(in, "agent_type"), model_of_agent(str_or(in, "agent_type"), ""), 0, util::now(), -1}).first;
+  int n = ++f->second.told;
+  std::string say = "[CCDesk] " + agents_stop +
+                    " You are a subagent: wrap up now. Finish only an edit you are in the middle of, so nothing is left half made, "
+                    "start nothing new, and reply with your final report: what you found or changed (with file:line), what is still "
+                    "open, and that you were stopped early for this reason.";
+  if (n == 0) return answer({{"additionalContext", say}});
+  if (n >= 6) return deny(say + " This call was not run. Reply with the report.");
+  return json::object();
 }
 
 void Session::interrupt() {
@@ -1141,7 +1218,36 @@ void Session::add_file_artifact(const std::string& path, const std::string& kind
   artifacts.push_back(std::move(a));
 }
 
+std::string file_kind(const std::string& path) {
+  std::string l = util::lower(path);
+  if (util::ends_with(l, ".html") || util::ends_with(l, ".htm")) return "html";
+  if (util::ends_with(l, ".svg")) return "svg";
+  if (util::ends_with(l, ".md")) return "md";
+  if (util::ends_with(l, ".pdf")) return "pdf";
+  if (is_model(l)) return "model";
+  return media_type(l).empty() ? "file" : "image";
+}
+
+std::vector<std::string> Session::sent_files(const ToolCall& t) const {
+  std::vector<std::string> out;
+  auto f = t.input.find("files");
+  if (f == t.input.end() || !f->is_array()) return out;
+  for (auto& v : *f) {
+    if (!v.is_string() || v.get<std::string>().empty()) continue;
+    std::string p = v;
+    if (p[0] == '~') p = util::home() + p.substr(1);
+    else if (p[0] != '/' && !(p.size() > 1 && p[1] == ':')) p = cwd + "/" + p;
+    out.push_back(p);
+  }
+  return out;
+}
+
 void Session::tool_artifact(ToolCall& t) {
+  if (t.name == "SendUserFile") {
+    for (auto& p : sent_files(t))
+      if (util::exists(p)) add_file_artifact(p, file_kind(p), t.item);
+    return;
+  }
   {
     static const std::regex url(R"(https://claude\.ai/[A-Za-z0-9_/\-]*artifact[A-Za-z0-9_/\-]*)");
     std::string hay = t.result.substr(0, 20000);

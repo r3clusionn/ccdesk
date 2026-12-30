@@ -41,6 +41,7 @@ void find_item(int item);
 const std::vector<FindHit>& find_hits();
 size_t find_in(const std::string& hay, const std::string& q, size_t from);  // case-insensitive, npos if none
 
+bool sel_any();
 void invalidate_all();
 
 }  // namespace md

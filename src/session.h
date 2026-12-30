@@ -79,6 +79,13 @@ struct BgTask {
   json last;
 };
 
+struct Subagent {
+  std::string type, model;
+  double ctx = 0;
+  double since = 0;
+  int told = -1;
+};
+
 struct Tokens {
   double input = 0, output = 0, cache_read = 0, cache_write = 0, cost = 0, api_ms = 0;
   int turns = 0;
@@ -94,6 +101,8 @@ struct LaunchCfg {
   std::vector<std::string> extra_args;
   std::vector<std::string> extra_env;
 };
+
+std::string file_kind(const std::string& path);
 
 class Session {
  public:
@@ -146,7 +155,18 @@ class Session {
   std::deque<PermRequest> perms;
   std::vector<Artifact> artifacts;
   void add_file_artifact(const std::string& path, const std::string& kind, int item);
+  std::vector<std::string> sent_files(const ToolCall& t) const;
   std::map<std::string, BgTask> tasks;
+  // subagents near a usage limit are told to report, through Claude Code's hooks
+  std::map<std::string, Subagent> agents;
+  std::vector<Subagent> spawning;
+  std::string agents_stop;
+  double agents_stop_until = 0;
+  std::vector<double> agents_stopped_for;
+  std::string subagent_model;
+  std::function<std::string(const std::string& model)> may_spawn;
+  json hook(const json& input);
+  std::string model_of_agent(const std::string& type, const std::string& asked) const;
   json init = json::object();
   json init_msg = json::object();
   json context;

@@ -92,12 +92,25 @@ class TokenStats {
   void stop();
   std::set<std::string> typed_days();
   void snapshot(TokenStats& out);
+  double counted_at();
+  std::string own();
+  void add_other(const std::string& name, const std::string& counts);
+  std::vector<std::string> others;
   ~TokenStats() { stop(); }
 
  private:
   void run();
   void scan_file(const std::string& path);
   std::mutex mu_;
+  struct Other {
+    std::string name, counts;
+    std::map<std::string, std::map<std::string, TokCount>> days;
+    std::map<std::string, TokCount> models;
+  };
+  static bool read_counts(const std::string& text, Other& o, std::string& id);
+  void load_others();
+  std::string id_;
+  std::map<std::string, Other> others_;
   std::set<std::string> typed_;
   std::thread thr_;
   std::atomic<bool> stop_{false}, poke_{false};

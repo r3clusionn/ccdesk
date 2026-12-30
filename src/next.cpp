@@ -335,7 +335,7 @@ void App::limit_go(Session* s) {
     continue_from(src);
   } else if (w.account != s->account) {
     go_on_there[s->id] = w.go_on;
-    carry_then_switch(s, w.account);
+    switch_account(s, w.account, true);
     if (waited || !w.chosen) notify(w.go_on ? "Continuing on another account" : "Moved to another account", name, s);
   } else {
     std::string p = !w.go_on ? "" : waited ? store.cfg.value("auto_continue_prompt", std::string(kResetPrompt)) : std::string(kHerePrompt);
@@ -588,7 +588,7 @@ void App::draw_next_modal() {
   if (s && !w.fresh && s->last_ctx > 20000 && (!same_acct || (w.at > 0 ? w.at : now) - s->last_api > 55 * 60))
     add("The first message there reads all " + util::fmt_tokens(s->last_ctx) + " tokens of this chat again, at full price; a fresh chat reads only the handoff.");
   if (s && !w.fresh && !same_acct && account_tied(s))
-    add(can_carry(s) ? "Another account can't read Claude's earlier reasoning, so it writes that down here first." : "Another account can't read Claude's earlier reasoning, only what's visible in the chat.");
+    add("Another account can't read Claude's earlier reasoning, only what's visible in the chat.");
   if (s && w.fresh && w.at == 0 && s->busy) add(s->perm_mode != "plan" && store.cfg.value("docs_on_fresh", true) && !acc_limited(s->account) ? "Claude finishes this turn and updates the docs first." : "Claude is working here: this turn gets stopped.");
   if (s && w.fresh && !s->bg_live.empty()) add(s->bg_live.size() == 1 ? "Its background job keeps running; the new chat is told when it ends." : std::to_string(s->bg_live.size()) + " background jobs keep running; the new chat is told when they end.");
   ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + W);

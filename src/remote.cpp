@@ -4,6 +4,8 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -11,6 +13,7 @@
 #include <unordered_map>
 
 #include "app.h"
+#include "bundle.h"
 #include "settings_ui.h"
 #include "gl.h"
 #include "images.h"
@@ -41,7 +44,9 @@ constexpr uint64_t kAtlas = 1ull << 32;
 enum Msg : uint8_t {
   M_HELLO = 1, M_PING, M_PONG,
   M_FRAME, M_TEX, M_TEXDEL, M_NOTE, M_CLIP, M_CLIPIMG, M_OPEN, M_FILE, M_SHOT, M_TOAST,
-  M_INPUT, M_VIEW, M_ACK, M_DROP, M_SHOTREQ, M_ATTACH
+  M_INPUT, M_VIEW, M_ACK, M_DROP, M_SHOTREQ, M_ATTACH,
+  M_FILES, M_PART, M_GOT, M_TOKENS,
+  M_OPENED = 200  // never sent: the reader thread tells the main one
 };
 
 struct W {
@@ -102,9 +107,10 @@ struct Link {
   std::atomic<bool> dead{false};
   std::atomic<float> lat{0};
   std::atomic<bool> held{false};  // a picture waits for the other side's answer
-  std::thread rd, wr;
+  std::thread rd, wr, fs_;
+  const bool client;
 
-  explicit Link(std::unique_ptr<net::Channel> c) : ch(std::move(c)) {
+  Link(std::unique_ptr<net::Channel> c, bool client_) : ch(std::move(c)), client(client_) {
     rd = std::thread([this] { reader(); });
     wr = std::thread([this] { writer(); });
   }
@@ -112,7 +118,18 @@ struct Link {
     dead = true;
     ch->close();
     cv.notify_all();
+    { std::lock_guard lk(mf); }
+    cvf.notify_all();
     rd.join(), wr.join();
+    if (fs_.joinable()) fs_.join();
+  }
+  void send_files(const std::string& path, json head) {
+    std::lock_guard lk(mf);
+    for (auto& [p, h] : jobs)
+      if (p == path) return;
+    jobs.push_back({path, std::move(head)});
+    if (!fs_.joinable()) fs_ = std::thread([this] { files(); });
+    cvf.notify_all();
   }
   void post(uint8_t type, Bytes&& payload) {
     Bytes m;
@@ -136,6 +153,130 @@ struct Link {
   }
 
  private:
+  std::mutex mf;
+  std::condition_variable cvf;
+  std::deque<std::pair<std::string, json>> jobs;
+  int64_t flying = 0;
+
+  void files() {
+    auto say = [&](const std::string& t) {
+      W w;
+      w.str(t);
+      post(M_TOAST, std::move(w.b));
+    };
+    for (uint32_t id = 1;; id++) {
+      std::pair<std::string, json> job;
+      {
+        std::unique_lock lk(mf);
+        cvf.wait(lk, [this] { return !jobs.empty() || dead; });
+        if (dead) return;
+        job = jobs.front();
+      }
+      std::string name = util::basename(job.first);
+      bundle::Set b = bundle::collect(job.first, dead);
+      if (dead) return;
+      if (b.files.empty()) say("Couldn't read " + name + " on the PC.");
+      else {
+        if (b.total > 30 << 20) say("Copying " + name + " from the PC (" + util::fmt_size((double)b.total) + ")…");
+        json list = json::array();
+        for (auto& f : b.files) list.push_back({f.to, f.size});
+        job.second["id"] = id, job.second["open"] = b.open, job.second["files"] = std::move(list);
+        W w;
+        w.str(job.second.dump(-1, ' ', false, json::error_handler_t::replace));
+        post(M_FILES, std::move(w.b));
+        for (auto& f : b.files) {
+          std::ifstream in;
+          if (!f.own) in.open(fs::path((const char8_t*)f.from.c_str()), std::ios::binary);
+          for (int64_t at = 0; at < f.size;) {
+            size_t n = (size_t)std::min<int64_t>(f.size - at, 64 << 10);
+            Bytes o(4 + n);
+            memcpy(o.data(), &id, 4);
+            if (f.own) memcpy(o.data() + 4, f.data.data() + at, n);
+            else if (in) in.read((char*)o.data() + 4, (std::streamsize)n);
+            {  // little at a time, so the picture and the keys never wait behind a film
+              std::unique_lock lk(mf);
+              cvf.wait(lk, [&] { return flying < 512 << 10 || dead; });
+              if (dead) return;
+              flying += (int64_t)n;
+            }
+            post(M_PART, std::move(o)), at += (int64_t)n;
+          }
+        }
+      }
+      std::lock_guard lk(mf);
+      jobs.pop_front();
+    }
+  }
+
+  struct Incoming {
+    json head;
+    uint32_t id = 0;
+    std::string dir;
+    std::vector<std::pair<std::string, int64_t>> files;
+    size_t k = 0;
+    int64_t left = 0;
+    std::ofstream out;
+    bool bad = false;
+  } inc;
+  void next_file() {
+    for (;; inc.k++) {
+      if (inc.out.is_open()) inc.out.close(), inc.bad |= inc.out.fail();
+      if (inc.k >= inc.files.size()) break;
+      std::string p = inc.dir + "/" + inc.files[inc.k].first;
+      util::mkdirs(util::dirname(p));
+      inc.out.clear();
+      inc.out.open(fs::path((const char8_t*)p.c_str()), std::ios::binary | std::ios::trunc);
+      inc.bad |= !inc.out;
+      if ((inc.left = inc.files[inc.k].second) > 0) return;
+    }
+    W w;
+    w.put((uint8_t)M_OPENED), w.put((uint8_t)inc.bad), w.str(inc.dir + "/" + inc.head["open"].get<std::string>());
+    w.put((uint8_t)(inc.head.value("page", false))), w.str(inc.head.value("anchor", std::string()));
+    inc.id = 0;
+    {
+      std::lock_guard lk(mi);
+      in.push_back(std::move(w.b));
+    }
+    wake_ui();
+  }
+  void take_files(const Bytes& m) {
+    if (m[0] == M_PART) {
+      R r(m, 1);
+      uint32_t id = r.get<uint32_t>(), n = (uint32_t)(r.e - r.p);
+      W w;
+      w.put(n);
+      post(M_GOT, std::move(w.b));
+      if (!id || id != inc.id || n > inc.left) return;
+      inc.out.write((const char*)r.p, n), inc.left -= n;
+      if (!inc.left) inc.k++, next_file();
+      return;
+    }
+    R r(m, 1);
+    json j = json::parse(r.str(), nullptr, false);
+    inc = Incoming();
+    if (!j.is_object() || !j["files"].is_array() || !j["open"].is_string() || !j["id"].is_number_unsigned()) return;
+    bool found = false;
+    int64_t total = 0;
+    for (auto& f : j["files"]) {
+      if (!f.is_array() || f.size() != 2 || !f[0].is_string() || !f[1].is_number_integer()) return;
+      std::string n = f[0];
+      int64_t size = f[1];
+      if (!bundle::safe_name(n) || size < 0 || size > bundle::kMax || (total += size) > bundle::kMax + (100 << 20)) return;
+      found |= n == j["open"].get<std::string>();
+      inc.files.push_back({n, size});
+    }
+    if (!found || !bundle::can_open(j["open"])) return;  // never something that could run
+    std::string box = util::home() + "/.cache/ccdesk/from-other-pc";
+    for (auto& d : util::list_dir(box))
+      if (d.starts_with("open-") && util::now() - util::mtime(box + "/" + d) > 2 * 86400) {
+        std::error_code ec;
+        fs::remove_all(fs::path((const char8_t*)(box + "/" + d).c_str()), ec);
+      }
+    inc.dir = box + "/open-" + std::to_string((long long)(util::now() * 1000));
+    inc.id = j["id"], inc.head = std::move(j);
+    next_file();
+  }
+
   void writer() {
     ZSTD_CCtx* z = ZSTD_createCCtx();  // frames share one zstd stream
     ZSTD_CCtx_setParameter(z, ZSTD_c_compressionLevel, 1);
@@ -228,6 +369,19 @@ struct Link {
         continue;
       }
       uint8_t type = m[0];
+      if (type >= M_OPENED) continue;
+      if (type == M_GOT) {
+        uint32_t k = 0;
+        if (n == 4) memcpy(&k, &m[1], 4);
+        std::lock_guard lk(mf);
+        flying = std::max<int64_t>(0, flying - k);
+        cvf.notify_all();
+        continue;
+      }
+      if (type == M_FILES || type == M_PART) {
+        if (client) take_files(m);
+        continue;
+      }
       bool moves = type == M_INPUT && only_moves(m);
       {
         std::lock_guard lk(mi);
@@ -252,8 +406,24 @@ App* A = nullptr;
 json& cfg() { return A->store.cfg; }
 
 std::string hello() {
-  json j = {{"proto", kProto}, {"imgui", IMGUI_VERSION_NUM}, {"name", plat::machine_name()}, {"win", plat::win}, {"streak", cfg().value("streak", json::array())}};
+  json j = {{"proto", kProto}, {"imgui", IMGUI_VERSION_NUM}, {"name", plat::machine_name()}, {"win", plat::win}, {"files", 1}, {"streak", cfg().value("streak", json::array())}};
   return j.dump();
+}
+
+void say_tokens(Link& l, double& told, std::string& last) {
+  double at = A->store.tokens.counted_at();
+  if (at <= told) return;
+  told = at;
+  std::string now = A->store.tokens.own();
+  if (now == last) return;
+  last = now;
+  W w;
+  w.str(plat::machine_name()), w.str(now);
+  l.post(M_TOKENS, std::move(w.b));
+}
+void hear_tokens(R& r) {
+  std::string name = r.str(), counts = r.str();
+  if (r.ok) A->store.tokens.add_other(name, counts);
 }
 
 void say_hello(Link& l, json& told) {
@@ -293,6 +463,9 @@ struct Server {
   json streak;
   double local_at = 0;
   ImVec2 anchor = ImVec2(-1, -1);
+  double tokens_at = 0;
+  std::string tokens;
+  bool takes_files = false;
   double anchor_at = 0;
   std::unique_ptr<ImDrawList> cover;
 } Sv;
@@ -615,7 +788,7 @@ void serve_msg(const Bytes& m) {
   switch (m[0]) {
     case M_HELLO: {
       json j = json::parse(r.str(), nullptr, false);
-      if (j.is_object()) Sv.who = j.value("name", std::string("another computer")), A->streak_merge(j.value("streak", json()));
+      if (j.is_object()) Sv.takes_files = j.value("files", 0) > 0, Sv.who = j.value("name", std::string("another computer")), A->streak_merge(j.value("streak", json()));
       break;
     }
     case M_VIEW: {
@@ -638,6 +811,7 @@ void serve_msg(const Bytes& m) {
       if (Sv.control) Sv.events.push_back(m);  // else it would all be played later
       break;
     case M_ACK: Sv.acked = r.get<uint32_t>(); break;
+    case M_TOKENS: hear_tokens(r); break;
     case M_CLIP: Sv.clip = r.str(), Sv.clip_img.clear(); break;
     case M_CLIPIMG: Sv.clip_img = r.str(), Sv.clip.clear(); break;
     case M_SHOTREQ:
@@ -676,15 +850,15 @@ void serve_pump() {
       drop_link();
       Sv.known.clear(), Sv.dirty.clear(), Sv.prev.clear(), Sv.changed.clear();
       Sv.sent = Sv.acked = 0, Sv.last_head = 0, Sv.who = "another computer", Sv.clip.clear(), Sv.clip_img.clear(), Sv.shot_at = 0;
-      Sv.link = std::make_unique<Link>(std::move(c));
-      Sv.streak = json();
+      Sv.link = std::make_unique<Link>(std::move(c), false);
+      Sv.streak = json(), Sv.tokens_at = 0, Sv.tokens.clear(), Sv.takes_files = false;
     }
   }
   if (Sv.link && Sv.link->dead) drop_link();
   if (Sv.link) {
     Bytes m;
     while (Sv.link && Sv.link->poll(m)) serve_msg(m);
-    if (Sv.link) say_hello(*Sv.link, Sv.streak);
+    if (Sv.link) say_hello(*Sv.link, Sv.streak), say_tokens(*Sv.link, Sv.tokens_at, Sv.tokens);
     if (Sv.shot_at && util::now() >= Sv.shot_at) Sv.shot_at = 0, send_shot();
   }
   if (Sv.control && scale != Sv.applied) Sv.scale = Sv.applied = scale;
@@ -715,6 +889,8 @@ struct Client {
   double soft_at = 0;
   json streak;
   std::unordered_map<uint64_t, Tex> tex;
+  double tokens_at = 0;
+  std::string tokens;
   std::vector<std::shared_ptr<RList>> lists;
   uint32_t frame = 0;
   int W = 0, H = 0, cursor = 0;
@@ -906,6 +1082,17 @@ void client_msg(const Bytes& m) {
       break;
     }
     case M_TOAST: A->toast(r.str()); break;
+    case M_TOKENS: hear_tokens(r); break;
+    case M_OPENED: {
+      bool bad = r.get<uint8_t>();
+      std::string p = r.str();
+      bool page = r.get<uint8_t>();
+      std::string anchor = r.str();
+      if (bad) A->toast("Couldn't save the files from the PC. Is the disk full?", warn);
+      else if (page) A->open_browser(p, anchor);
+      else plat::open(p);
+      break;
+    }
     case M_OPEN: {
       std::string u = r.str();
       if (u.starts_with("https://") || u.starts_with("http://")) plat::open(u);
@@ -941,8 +1128,8 @@ void client_pump() {
     if (C.got) {
       client_drop();
       C.err.clear(), C.tries = 0, C.wrong_version = false;
-      C.link = std::make_unique<Link>(std::move(C.got));
-      C.streak = json();
+      C.link = std::make_unique<Link>(std::move(C.got), true);
+      C.streak = json(), C.tokens_at = 0, C.tokens.clear();
     } else if (!C.got_err.empty()) {
       C.err = std::move(C.got_err), C.got_err.clear();
       static const int wait[] = {1, 2, 4, 8, 15, 30};
@@ -955,7 +1142,7 @@ void client_pump() {
   if (want && !C.link && !C.dialing && util::now() >= C.next_try) client_dial();
   Bytes m;
   while (C.link && !C.link->dead && C.link->poll(m)) client_msg(m);
-  if (C.link && !C.link->dead) say_hello(*C.link, C.streak);
+  if (C.link && !C.link->dead) say_hello(*C.link, C.streak), say_tokens(*C.link, C.tokens_at, C.tokens);
   if (C.shot_live && C.shot_open && !C.shot_wait && util::now() - C.shot_time > 1 && C.link) {
     C.shot_wait = true;
     C.link->post(M_SHOTREQ, {0});
@@ -1172,12 +1359,20 @@ bool remote::get_clipboard(std::string& s) {
   s = Sv.clip;
   return true;
 }
+bool remote::copy_image(const std::string& png) {
+  auto data = util::read_file(png);
+  if (!active() || !data) return false;
+  W w;
+  w.str(*data);
+  Sv.link->post(M_CLIPIMG, std::move(w.b));
+  return true;
+}
 bool remote::clipboard_image(const std::string& p) {
   if (!active()) return plat::clipboard_image(p);
   return !Sv.clip_img.empty() && util::write_file(p, Sv.clip_img);
 }
 
-bool remote::open(const std::string& u) {
+bool remote::open(const std::string& u, bool page, const std::string& anchor) {
   if (!active()) return false;
   auto toast = [](const char* t) {
     W w;
@@ -1196,6 +1391,15 @@ bool remote::open(const std::string& u) {
     return true;
   }
   std::string p = u.starts_with("file://") ? plat::from_file_url(u) : u;
+  if (Sv.takes_files) {
+    bool text;
+    if (!util::is_dir(p) && util::fsize(p) >= 0 && util::fsize(p) <= bundle::kMax && bundle::can_open(p, &text)) {
+      Sv.link->send_files(p, {{"page", page}, {"anchor", anchor}});
+      return true;
+    }
+    toast("Opened on the PC. \"PC screen\" at the top shows it.");
+    return false;
+  }
   static const std::set<std::string> ok = {".html", ".htm", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".md", ".txt", ".csv", ".json", ".log", ".mp4", ".webm"};
   if (ok.count(util::lower(fs::path(p).extension().generic_string())) && util::fsize(p) < 100 << 20)
     if (auto d = util::read_file(p)) {

@@ -17,6 +17,7 @@
 #define STBI_NO_PIC
 #define STBI_NO_PNM
 #include "stb_image.h"
+#include "stb_image_write.h"
 
 namespace images {
 Tex upload(const unsigned char* rgba, int w, int h) {
@@ -95,6 +96,30 @@ const Tex* file(const std::string& path) {
   }
   auto& slot = g_files[path] = e;
   return &slot.tex;
+}
+
+std::string as_png(const std::string& path, const std::string& svg_text) {
+  std::string l = util::lower(path), out = util::home() + "/.cache/ccdesk/copy.png";
+  if (util::ends_with(l, ".png")) return util::exists(path) ? path : "";
+  util::mkdirs(util::dirname(out));
+  if (path.empty() || util::ends_with(l, ".svg")) {
+    std::string src = path.empty() ? svg_text : util::read_file(path).value_or("");
+    auto doc = lunasvg::Document::loadFromData(src);
+    if (!doc) return "";
+    float w = doc->width(), h = doc->height();
+    if (w <= 0 || h <= 0) w = h = 512;
+    float scale = std::min(w < 900 ? 900 / w : 1.0f, 4000 / std::max(w, h));
+    std::vector<unsigned char> px;
+    int W = (int)(w * scale), H = (int)(h * scale);
+    if (W <= 0 || H <= 0 || !rasterize_svg(src, W, H, px)) return "";
+    return stbi_write_png(out.c_str(), W, H, 4, px.data(), W * 4) ? out : "";
+  }
+  int w, h, n;
+  unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
+  if (!px) return "";
+  bool ok = stbi_write_png(out.c_str(), w, h, 4, px, w * 4);
+  stbi_image_free(px);
+  return ok ? out : "";
 }
 
 const Tex* svg(const std::string& text, float width_px, unsigned tint) {

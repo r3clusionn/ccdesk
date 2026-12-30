@@ -539,6 +539,13 @@ void App::draw_progress_tab(Session* s, float w, bool expanded) {
     int wu = m.wrap_up == "on" ? 1 : m.wrap_up == "off" ? 2 : 0;
     ImGui::PushTextWrapPos(0);
     ui::text(("Wrap up at " + std::to_string((int)store.cfg.value("wrap_up_pct", 90.0)) + "% of a limit, now " + (wrap_up(s) ? "on" : "off")).c_str(), F.ui, ts * 0.84f);
+    if (!s->agents.empty() && wrap_up(s) && store.cfg.value("agent_room_pct", 2.5) > 0) {
+      double at = std::max(50.0, store.cfg.value("wrap_up_pct", 90.0) - agents_room(s->account));
+      int n = (int)s->agents.size();
+      std::string line = s->agents_stop.empty() ? std::to_string(n) + (n == 1 ? " subagent reports at " : " subagents report at ") + std::to_string((int)at) + "% of the 5 hours"
+                                                : "Subagents were told to report now";
+      ui::text(line.c_str(), F.ui, ts * 0.78f, dim);
+    }
     ImGui::PopTextWrapPos();
     if (ui::segmented("wu", &wu, al, 3, w)) {
       m.wrap_up = wu == 1 ? "on" : wu == 2 ? "off" : "";

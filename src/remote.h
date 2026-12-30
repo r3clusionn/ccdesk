@@ -25,9 +25,10 @@ float own_scale(float s);  // the scale to save: ours, not the other screen's
 
 // false: do it here
 bool set_clipboard(const std::string& s);
+bool copy_image(const std::string& png);
 bool get_clipboard(std::string& s);
 bool clipboard_image(const std::string& to_png);
-bool open(const std::string& url_or_path);
+bool open(const std::string& url_or_path, bool page = false, const std::string& anchor = "");
 void notify(const std::string& title, const std::string& body);
 
 void tex_new(unsigned id, int w, int h);

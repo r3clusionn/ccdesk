@@ -671,6 +671,16 @@ void App::attach_menu(Session* s, Composer& c) {
   ImGui::EndPopup();
 }
 
+void App::copy_picture(const std::string& path, const std::string& svg_text) {
+  std::string png = images::as_png(path, svg_text);
+  if (png.empty()) {
+    toast("Couldn't copy this picture.", warn);
+    return;
+  }
+  if (!remote::copy_image(png)) plat::copy_image(png);
+  toast("Picture copied", ok);
+}
+
 std::string App::paste_clipboard_image() {
   std::string path = stamp("paste", ".png");
   if (!remote::clipboard_image(path)) return "";
@@ -701,7 +711,9 @@ void App::draw_image_viewer() {
     im1 = ImVec2(im0.x + sz.x, im0.y + sz.y);
     ImGui::GetWindowDrawList()->AddImage((ImTextureID)t->imid(), im0, im1);
   }
-  ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + vp->Size.x - S(150), vp->Pos.y + S(16)));
+  ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + vp->Size.x - S(186), vp->Pos.y + S(16)));
+  if (ui::icon_button("cp", IC_COPY, "Copy picture", false, ts)) copy_picture(view_img);
+  ImGui::SameLine(0, S(6));
   if (ui::icon_button("ed", IC_PENCIL, "Draw on it / crop", false, ts)) {
     std::string p = view_img;
     open_annotator(p, [](const std::string&) {});
